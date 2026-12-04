@@ -22,14 +22,14 @@ func TestFilterKeep(t *testing.T) {
 		keep    bool
 	}{
 		{
-			name:   "defaults: GET-only, GET /x.mp3 kept",
-			in:     mkParsed("GET", 200, "/x.mp3", "cdn"),
-			keep:   true,
+			name: "defaults: GET-only, GET /x.mp3 kept",
+			in:   mkParsed("GET", 200, "/x.mp3", "cdn"),
+			keep: true,
 		},
 		{
-			name:   "defaults: HEAD /x.mp3 dropped",
-			in:     mkParsed("HEAD", 200, "/x.mp3", "cdn"),
-			keep:   false, // the regression trap: HEAD probes must not count
+			name: "defaults: HEAD /x.mp3 dropped",
+			in:   mkParsed("HEAD", 200, "/x.mp3", "cdn"),
+			keep: false, // the regression trap: HEAD probes must not count
 		},
 		{
 			name:    "methods allowlist: HEAD kept when explicit",
@@ -87,9 +87,9 @@ func TestFilterKeep(t *testing.T) {
 		},
 		{
 			name:    "default filter against umputun's seven lines: HEAD and 304 dropped",
-			methods: nil,                 // GET-only
-			status:  []int{200, 206},     // podcast-focused
-			paths:   []string{"*.mp3"},   // podcast-focused
+			methods: nil,               // GET-only
+			status:  []int{200, 206},   // podcast-focused
+			paths:   []string{"*.mp3"}, // podcast-focused
 			in:      mkParsed("GET", 304, "/p/2026/04/18/podcast-1009/", "radio-t.com"),
 			keep:    false,
 		},

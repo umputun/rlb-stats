@@ -53,10 +53,10 @@ func TestEndToEndUmputunSample(t *testing.T) {
 	close(lines)
 
 	filter, err := NewFilter(
-		nil,                    // Methods: default (GET only)
-		[]int{200, 206},        // Status: podcast-focused
-		[]string{"*.mp3"},      // Paths: podcast-focused
-		nil,                    // Hosts: all
+		nil,               // Methods: default (GET only)
+		[]int{200, 206},   // Status: podcast-focused
+		[]string{"*.mp3"}, // Paths: podcast-focused
+		nil,               // Hosts: all
 	)
 	require.NoError(t, err)
 
