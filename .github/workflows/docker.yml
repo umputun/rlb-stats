@@ -12,6 +12,8 @@ jobs:
   build:
     if: >-
       github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
       (github.event.workflow_run.head_branch == 'master' ||
        startsWith(github.event.workflow_run.head_branch, 'v'))
     permissions:
@@ -131,10 +133,16 @@ jobs:
 
     - name: create ghcr manifest and push
       working-directory: /tmp/digests/ghcr
+      env:
+        TAG: ${{ steps.tag.outputs.tag }}
+        IS_RELEASE: ${{ steps.tag.outputs.is_release }}
       run: |
-        tags="-t ghcr.io/umputun/rlb-stats:${{ steps.tag.outputs.tag }}"
-        if [[ "${{ steps.tag.outputs.is_release }}" == "true" ]]; then
-          tags="$tags -t ghcr.io/umputun/rlb-stats:latest"
+        tags=(-t "ghcr.io/umputun/rlb-stats:${TAG}")
+        if [[ "$IS_RELEASE" == "true" ]]; then
+          tags+=(-t ghcr.io/umputun/rlb-stats:latest)
         fi
-        docker buildx imagetools create $tags \
-          $(printf 'ghcr.io/umputun/rlb-stats@sha256:%s ' *)
+        sources=()
+        for digest in *; do
+          sources+=("ghcr.io/umputun/rlb-stats@sha256:${digest}")
+        done
+        docker buildx imagetools create "${tags[@]}" "${sources[@]}"
