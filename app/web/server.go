@@ -38,11 +38,9 @@ type Server struct {
 	templates  *template.Template
 }
 
-// JSON is a map alias, just for convenience
-type JSON map[string]any
-
-// Run starts a web-server and blocks until ctx is cancelled, then shuts down gracefully
-func (s *Server) Run(ctx context.Context) {
+// Run starts a web-server and blocks until ctx is cancelled, then shuts down gracefully.
+// It returns an error if the server fails to listen or stops serving before ctx is cancelled.
+func (s *Server) Run(ctx context.Context) error {
 	log.Printf("[INFO] activate web server on port %v", s.Port)
 	srv := http.Server{
 		Addr:              fmt.Sprintf("%v:%v", s.address, s.Port),
@@ -52,13 +50,18 @@ func (s *Server) Run(ctx context.Context) {
 		WriteTimeout:      5 * time.Minute,
 	}
 
+	errCh := make(chan error, 1)
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Printf("[WARN] http server terminated, %s", err)
+			errCh <- err
 		}
 	}()
 
-	<-ctx.Done()
+	select {
+	case err := <-errCh:
+		return fmt.Errorf("http server on port %d: %w", s.Port, err)
+	case <-ctx.Done():
+	}
 	log.Printf("[INFO] shutting down http server")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -66,6 +69,7 @@ func (s *Server) Run(ctx context.Context) {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("[WARN] http server shutdown error, %s", err)
 	}
+	return nil
 }
 
 // badRequestError indicates a client input error (invalid query parameters, etc.)
@@ -391,7 +395,7 @@ func (s *Server) insert(w http.ResponseWriter, r *http.Request) {
 		rest.SendErrorJSON(w, r, log.Default(), http.StatusBadRequest, err, "Problem decoding JSON")
 		return
 	}
-	if l.Date.Equal(time.Time{}) {
+	if l.Date.IsZero() {
 		rest.SendErrorJSON(w, r, log.Default(), http.StatusBadRequest, errors.New("missing field in JSON"), "missing field in JSON: ts")
 		return
 	}

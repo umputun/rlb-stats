@@ -66,7 +66,6 @@ func main() {
 	aggregator := &store.Aggregator{}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancel()
 
 	var tailWG sync.WaitGroup
 	if opts.NginxLog != "" {
@@ -92,7 +91,12 @@ func main() {
 		Version:    revision,
 		WebappDir:  opts.WebappDir,
 	}
-	webServer.Run(ctx)
+	runErr := webServer.Run(ctx)
+	if runErr != nil {
+		log.Printf("[ERROR] web server failed, %v", runErr)
+	}
+	// Run returns on a signal or on a server failure; cancel in both cases so the tailer stops
+	cancel()
 
 	// shutdown ordering closes the race the tailer would otherwise leak: wait for the
 	// tailer to close its lines channel and for the consumer to drain it, THEN flush
@@ -108,6 +112,9 @@ func main() {
 	}
 	if err := storage.Close(); err != nil {
 		log.Printf("[WARN] failed to close bolt, %s", err)
+	}
+	if runErr != nil {
+		os.Exit(1)
 	}
 	log.Printf("[INFO] rlb-stats terminated")
 }

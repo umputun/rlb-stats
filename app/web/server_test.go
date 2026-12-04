@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -235,11 +236,8 @@ func TestServerRunShutdown(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	done := make(chan struct{})
-	go func() {
-		srv.Run(ctx)
-		close(done)
-	}()
+	done := make(chan error, 1)
+	go func() { done <- srv.Run(ctx) }()
 
 	// give server time to start
 	time.Sleep(50 * time.Millisecond)
@@ -248,10 +246,41 @@ func TestServerRunShutdown(t *testing.T) {
 	cancel()
 
 	select {
-	case <-done:
-		// server shut down cleanly
+	case err := <-done:
+		assert.NoError(t, err, "graceful shutdown is not an error")
 	case <-time.After(3 * time.Second):
 		t.Fatal("server did not shut down within 3 seconds")
+	}
+}
+
+func TestServerRunListenError(t *testing.T) {
+	storage, teardown := startupEngine(t, false)
+	defer teardown()
+
+	// occupy a port so the server cannot bind to it
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+
+	srv := &Server{
+		address:    "127.0.0.1",
+		Engine:     storage,
+		Aggregator: &store.Aggregator{},
+		Port:       ln.Addr().(*net.TCPAddr).Port,
+		Version:    "test",
+	}
+
+	ctx := t.Context()
+
+	done := make(chan error, 1)
+	go func() { done <- srv.Run(ctx) }()
+
+	select {
+	case err := <-done:
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "address already in use")
+	case <-time.After(time.Second):
+		t.Fatal("Run did not return a listen error within a second")
 	}
 }
 
