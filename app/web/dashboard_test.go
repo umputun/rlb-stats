@@ -102,7 +102,7 @@ func TestComputeTopCountries(t *testing.T) {
 	candles := []store.Candle{
 		{Nodes: map[string]store.Info{"all": {Volume: 3, Countries: map[string]int{"US": 2, "DE": 1}}}},
 		{Nodes: map[string]store.Info{"all": {Volume: 2, Countries: map[string]int{"US": 1, "GB": 1}}}},
-		{Nodes: map[string]store.Info{"all": {Volume: 1, Countries: map[string]int{}}}},            // empty map, ignored
+		{Nodes: map[string]store.Info{"all": {Volume: 1, Countries: map[string]int{}}}},             // empty map, ignored
 		{Nodes: map[string]store.Info{"node1": {Volume: 100, Countries: map[string]int{"XX": 10}}}}, // non-all ignored
 	}
 	got := computeTopCountries(candles, 10)

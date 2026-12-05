@@ -23,22 +23,22 @@ var realLines = []struct {
 	wantBytes   int64
 }{
 	{
-		line: `108.162.220.92 - - [26/Apr/2026:21:52:30 +0000] "GET /p/2026/04/18/podcast-1009/ HTTP/2.0" 304 0 "radio-t.com" "https://radio-t.com/" "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.4 Safari/605.1.15" https "92.47.111.1" "US" "-"`,
+		line:       `108.162.220.92 - - [26/Apr/2026:21:52:30 +0000] "GET /p/2026/04/18/podcast-1009/ HTTP/2.0" 304 0 "radio-t.com" "https://radio-t.com/" "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.4 Safari/605.1.15" https "92.47.111.1" "US" "-"`,
 		wantMethod: "GET", wantStatus: 304, wantPath: "/p/2026/04/18/podcast-1009/",
 		wantHost: "radio-t.com", wantIP: "92.47.111.1", wantCountry: "US", wantBytes: 0,
 	},
 	{
-		line: `108.162.220.92 - - [26/Apr/2026:21:52:30 +0000] "GET /p/2026/04/21/prep-1010/ HTTP/2.0" 304 0 "radio-t.com" "https://radio-t.com/" "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.4 Safari/605.1.15" https "92.47.111.1" "US" "-"`,
+		line:       `108.162.220.92 - - [26/Apr/2026:21:52:30 +0000] "GET /p/2026/04/21/prep-1010/ HTTP/2.0" 304 0 "radio-t.com" "https://radio-t.com/" "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.4 Safari/605.1.15" https "92.47.111.1" "US" "-"`,
 		wantMethod: "GET", wantStatus: 304, wantPath: "/p/2026/04/21/prep-1010/",
 		wantHost: "radio-t.com", wantIP: "92.47.111.1", wantCountry: "US", wantBytes: 0,
 	},
 	{
-		line: `108.162.220.92 - - [26/Apr/2026:21:52:30 +0000] "GET /p/2026/04/25/podcast-1010/ HTTP/2.0" 304 0 "radio-t.com" "https://radio-t.com/" "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.4 Safari/605.1.15" https "92.47.111.1" "US" "-"`,
+		line:       `108.162.220.92 - - [26/Apr/2026:21:52:30 +0000] "GET /p/2026/04/25/podcast-1010/ HTTP/2.0" 304 0 "radio-t.com" "https://radio-t.com/" "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.4 Safari/605.1.15" https "92.47.111.1" "US" "-"`,
 		wantMethod: "GET", wantStatus: 304, wantPath: "/p/2026/04/25/podcast-1010/",
 		wantHost: "radio-t.com", wantIP: "92.47.111.1", wantCountry: "US", wantBytes: 0,
 	},
 	{
-		line: `162.158.95.94 - - [26/Apr/2026:21:52:31 +0000] "GET /site-api/last/1 HTTP/2.0" 200 1095 "radio-t.com" "-" "Go-http-client/2.0" https "-" "-" "-"`,
+		line:       `162.158.95.94 - - [26/Apr/2026:21:52:31 +0000] "GET /site-api/last/1 HTTP/2.0" 200 1095 "radio-t.com" "-" "Go-http-client/2.0" https "-" "-" "-"`,
 		wantMethod: "GET", wantStatus: 200, wantPath: "/site-api/last/1",
 		wantHost: "radio-t.com", wantIP: "162.158.95.94", wantCountry: "", wantBytes: 1095,
 	},
@@ -46,17 +46,17 @@ var realLines = []struct {
 		// regression trap: same remote_addr (CF edge) as the second mp3 line below, but
 		// different cf_connecting_ip. Both must land as distinct downloads because dedup
 		// keys on client IP, not edge IP. Parsing must therefore use cfip.
-		line: `108.162.220.92 - - [26/Apr/2026:21:52:32 +0000] "GET /rt_podcast1010.mp3 HTTP/2.0" 206 2097152 "cdn.radio-t.com" "-" "Podcasts/4025.510.6 CFNetwork/3860.500.112 Darwin/25.4.0" https "31.46.245.136" "DE" "bytes=0-2097151"`,
+		line:       `108.162.220.92 - - [26/Apr/2026:21:52:32 +0000] "GET /rt_podcast1010.mp3 HTTP/2.0" 206 2097152 "cdn.radio-t.com" "-" "Podcasts/4025.510.6 CFNetwork/3860.500.112 Darwin/25.4.0" https "31.46.245.136" "DE" "bytes=0-2097151"`,
 		wantMethod: "GET", wantStatus: 206, wantPath: "/rt_podcast1010.mp3",
 		wantHost: "cdn.radio-t.com", wantIP: "31.46.245.136", wantCountry: "DE", wantBytes: 2097152,
 	},
 	{
-		line: `108.162.220.92 - - [26/Apr/2026:21:52:32 +0000] "GET /rt_podcast1010.mp3 HTTP/2.0" 200 139264 "cdn.radio-t.com" "-" "atc/1.0 watchOS/26.3" https "109.196.194.69" "PL" "-"`,
+		line:       `108.162.220.92 - - [26/Apr/2026:21:52:32 +0000] "GET /rt_podcast1010.mp3 HTTP/2.0" 200 139264 "cdn.radio-t.com" "-" "atc/1.0 watchOS/26.3" https "109.196.194.69" "PL" "-"`,
 		wantMethod: "GET", wantStatus: 200, wantPath: "/rt_podcast1010.mp3",
 		wantHost: "cdn.radio-t.com", wantIP: "109.196.194.69", wantCountry: "PL", wantBytes: 139264,
 	},
 	{
-		line: `20.215.220.195 - - [26/Apr/2026:21:52:33 +0000] "GET /post/schedule-tasks-on-the-web-claude-code-docs HTTP/2.0" 200 1197 "news.radio-t.com" "-" "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0; +https://openai.com/bot" https "-" "US" "-"`,
+		line:       `20.215.220.195 - - [26/Apr/2026:21:52:33 +0000] "GET /post/schedule-tasks-on-the-web-claude-code-docs HTTP/2.0" 200 1197 "news.radio-t.com" "-" "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0; +https://openai.com/bot" https "-" "US" "-"`,
 		wantMethod: "GET", wantStatus: 200, wantPath: "/post/schedule-tasks-on-the-web-claude-code-docs",
 		wantHost: "news.radio-t.com", wantIP: "20.215.220.195", wantCountry: "US", wantBytes: 1197,
 	},

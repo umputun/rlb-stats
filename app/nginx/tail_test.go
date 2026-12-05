@@ -21,11 +21,9 @@ func startTailer(t *testing.T, path string, fromStart bool) (ctx context.Context
 	lines = make(chan string, 64)
 	tl := Tailer{Path: path, FromStart: fromStart, PollInterval: 20 * time.Millisecond}
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		tl.Run(ctx, lines)
-	}()
+	})
 	wait = wg.Wait
 	return ctx, cancel, lines, wait
 }
@@ -120,8 +118,7 @@ func TestCheckRotationDrainsOldFdOnInodeChange(t *testing.T) {
 	path := filepath.Join(dir, "access.log")
 	require.NoError(t, os.WriteFile(path, []byte("one\n"), 0o600))
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	tl := &Tailer{Path: path, FromStart: true, PollInterval: time.Hour /* never auto-ticks */}
 	st := &tailState{}
 	require.NoError(t, tl.open(st))
