@@ -28,3 +28,4 @@ services:
     # - NGINX_STATUS=200,206
     # - NGINX_PATH=*.mp3
     # - NGINX_HOST=cdn.radio-t.com
+    # - NGINX_FROM_START=true

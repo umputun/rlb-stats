@@ -18,11 +18,12 @@ import (
 type recordingEngine struct {
 	mu         sync.Mutex
 	saved      []store.Candle
-	batches    []int // size of each SaveMany call, failed ones included
+	batches    []int                // size of each SaveMany call, failed ones included
+	positions  []store.TailPosition // position of each successful SaveMany call with a log path
 	failMinute time.Time
 }
 
-func (r *recordingEngine) SaveMany(cs []store.Candle) error {
+func (r *recordingEngine) SaveMany(cs []store.Candle, logPath string, pos store.TailPosition) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.batches = append(r.batches, len(cs))
@@ -32,7 +33,23 @@ func (r *recordingEngine) SaveMany(cs []store.Candle) error {
 		}
 	}
 	r.saved = append(r.saved, cs...)
+	if logPath != "" {
+		r.positions = append(r.positions, pos)
+	}
 	return nil
+}
+
+// lineChan returns a closed channel holding texts as lines of one file (inode 7), with the
+// end offsets they would have in it
+func lineChan(texts ...string) chan Line {
+	ch := make(chan Line, len(texts))
+	var end int64
+	for _, s := range texts {
+		end += int64(len(s)) + 1
+		ch <- Line{Text: s, Inode: 7, End: end}
+	}
+	close(ch)
+	return ch
 }
 
 // minuteLine is a valid log line for /a.mp3 from ip, m minutes after 21:00:30 UTC on 26 April 2026
@@ -42,96 +59,87 @@ func minuteLine(m int, ip string) string {
 }
 
 func TestConsumeFiltersAndSaves(t *testing.T) {
-	// three valid lines: two different minutes. default filter (GET-only, no status/path
-	// restriction here) accepts all three. The aggregator emits a candle at the minute
-	// boundary, which must land in the engine.
-	line1 := `10.0.0.1 - - [26/Apr/2026:21:52:30 +0000] "GET /a.mp3 HTTP/2.0" 200 100 "cdn" "-" "x" https "-" "-" "-"`
-	line2 := `10.0.0.2 - - [26/Apr/2026:21:52:45 +0000] "GET /a.mp3 HTTP/2.0" 200 200 "cdn" "-" "x" https "-" "-" "-"`
-	line3 := `10.0.0.3 - - [26/Apr/2026:21:53:01 +0000] "GET /b.mp3 HTTP/2.0" 200 300 "cdn" "-" "x" https "-" "-" "-"`
-
-	in := make(chan string, 4)
-	in <- line1
-	in <- line2
-	in <- line3
-	close(in)
-
-	agg := &store.Aggregator{}
+	// three valid lines in two minutes. the aggregator emits the 21:52 candle at the minute
+	// boundary, and Consume flushes the 21:53 one when its input closes
+	in := lineChan(
+		`10.0.0.1 - - [26/Apr/2026:21:52:30 +0000] "GET /a.mp3 HTTP/2.0" 200 100 "cdn" "-" "x" https "-" "-" "-"`,
+		`10.0.0.2 - - [26/Apr/2026:21:52:45 +0000] "GET /a.mp3 HTTP/2.0" 200 200 "cdn" "-" "x" https "-" "-" "-"`,
+		`10.0.0.3 - - [26/Apr/2026:21:53:01 +0000] "GET /b.mp3 HTTP/2.0" 200 300 "cdn" "-" "x" https "-" "-" "-"`,
+	)
 	engine := &recordingEngine{}
 	filter, err := NewFilter(nil, nil, nil, nil)
 	require.NoError(t, err)
 
-	Consume(in, filter, agg, engine)
+	Consume(in, filter, &store.Aggregator{}, engine, "")
 
-	// after the minute changed from 21:52 → 21:53 the aggregator emits the 21:52 candle
-	require.Len(t, engine.saved, 1, "one minute-boundary candle landed in the engine")
+	require.Len(t, engine.saved, 2)
 	c := engine.saved[0]
-	assert.True(t, c.StartMinute.Equal(time.Date(2026, time.April, 26, 21, 52, 0, 0, time.UTC)),
-		"candle minute is 21:52 UTC")
+	assert.True(t, c.StartMinute.Equal(time.Date(2026, time.April, 26, 21, 52, 0, 0, time.UTC)), "candle minute is 21:52 UTC")
 	assert.Equal(t, 2, c.Nodes["all"].Volume, "two 21:52 downloads")
 	assert.Equal(t, int64(300), c.Nodes["all"].Bytes, "100+200 bytes")
+	assert.Equal(t, 1, engine.saved[1].Nodes["all"].Volume, "the 21:53 download, flushed at the end")
+	assert.Empty(t, engine.positions, "no log path, no position records")
 }
 
 func TestConsumeDropsBadLines(t *testing.T) {
 	// a mix of good and bad lines: bad ones are logged + skipped, good ones are counted
-	in := make(chan string, 3)
-	in <- "not an nginx line"
-	in <- `10.0.0.1 - - [26/Apr/2026:21:52:30 +0000] "GET /a.mp3 HTTP/2.0" 200 100 "cdn" "-" "x" https "-" "-" "-"`
-	in <- `10.0.0.2 - - [26/Apr/2026:21:53:30 +0000] "GET /a.mp3 HTTP/2.0" 200 50 "cdn" "-" "x" https "-" "-" "-"`
-	close(in)
-
-	agg := &store.Aggregator{}
+	in := lineChan(
+		"not an nginx line",
+		`10.0.0.1 - - [26/Apr/2026:21:52:30 +0000] "GET /a.mp3 HTTP/2.0" 200 100 "cdn" "-" "x" https "-" "-" "-"`,
+		`10.0.0.2 - - [26/Apr/2026:21:53:30 +0000] "GET /a.mp3 HTTP/2.0" 200 50 "cdn" "-" "x" https "-" "-" "-"`,
+	)
 	engine := &recordingEngine{}
 	filter, err := NewFilter(nil, nil, nil, nil)
 	require.NoError(t, err)
-	Consume(in, filter, agg, engine)
+	Consume(in, filter, &store.Aggregator{}, engine, "")
 
-	require.Len(t, engine.saved, 1, "the bad line is skipped, only the good 21:52 line landed in the emitted candle")
+	require.Len(t, engine.saved, 2, "the bad line is skipped, the two good ones land in their minutes")
 	assert.Equal(t, 1, engine.saved[0].Nodes["all"].Volume)
+	assert.Equal(t, 1, engine.saved[1].Nodes["all"].Volume)
 }
 
 func TestConsumeAppliesFilter(t *testing.T) {
-	// default filter: GET only, status 200,206, *.mp3. A 304 html hit and an api json
-	// hit must be dropped; the one mp3 line is kept.
-	in := make(chan string, 4)
-	in <- `10.0.0.1 - - [26/Apr/2026:21:52:30 +0000] "GET /p/foo HTTP/2.0" 304 0 "radio-t.com" "-" "x" https "-" "-" "-"`
-	in <- `10.0.0.2 - - [26/Apr/2026:21:52:31 +0000] "GET /site-api/last/1 HTTP/2.0" 200 100 "radio-t.com" "-" "x" https "-" "-" "-"`
-	in <- `10.0.0.3 - - [26/Apr/2026:21:52:32 +0000] "GET /rt.mp3 HTTP/2.0" 206 999 "cdn" "-" "x" https "-" "-" "-"`
-	in <- `10.0.0.4 - - [26/Apr/2026:21:53:00 +0000] "GET /other.mp3 HTTP/2.0" 200 123 "cdn" "-" "x" https "-" "-" "-"` // triggers minute flush
-	close(in)
-
-	agg := &store.Aggregator{}
+	// GET only, status 200,206, *.mp3. A 304 html hit and an api json hit must be dropped
+	in := lineChan(
+		`10.0.0.1 - - [26/Apr/2026:21:52:30 +0000] "GET /p/foo HTTP/2.0" 304 0 "radio-t.com" "-" "x" https "-" "-" "-"`,
+		`10.0.0.2 - - [26/Apr/2026:21:52:31 +0000] "GET /site-api/last/1 HTTP/2.0" 200 100 "radio-t.com" "-" "x" https "-" "-" "-"`,
+		`10.0.0.3 - - [26/Apr/2026:21:52:32 +0000] "GET /rt.mp3 HTTP/2.0" 206 999 "cdn" "-" "x" https "-" "-" "-"`,
+		`10.0.0.4 - - [26/Apr/2026:21:53:00 +0000] "GET /other.mp3 HTTP/2.0" 200 123 "cdn" "-" "x" https "-" "-" "-"`,
+	)
 	engine := &recordingEngine{}
 	filter, err := NewFilter(nil, []int{200, 206}, []string{"*.mp3"}, nil)
 	require.NoError(t, err)
-	Consume(in, filter, agg, engine)
+	Consume(in, filter, &store.Aggregator{}, engine, "")
 
-	require.Len(t, engine.saved, 1)
+	require.Len(t, engine.saved, 2)
 	c := engine.saved[0]
 	assert.Equal(t, 1, c.Nodes["all"].Volume, "only the mp3 206 line passed the filter")
 	assert.Equal(t, int64(999), c.Nodes["all"].Bytes)
 }
 
 func TestConsumeContinuesOnSaveError(t *testing.T) {
-	// unbuffered, so each minute is saved on its own: saving 21:52 fails, 21:53 still lands
-	in := make(chan string)
+	// unbuffered, so each minute is saved on its own: saving 21:52 fails and records no
+	// position, 21:53 and the flushed 21:54 still land with theirs
+	in := make(chan Line)
 	engine := &recordingEngine{failMinute: time.Date(2026, time.April, 26, 21, 52, 0, 0, time.UTC)}
 	filter, err := NewFilter(nil, nil, nil, nil)
 	require.NoError(t, err)
 	done := make(chan struct{})
 	go func() {
-		Consume(in, filter, &store.Aggregator{}, engine)
+		Consume(in, filter, &store.Aggregator{}, engine, "/var/log/access.log")
 		close(done)
 	}()
-	in <- `10.0.0.1 - - [26/Apr/2026:21:52:30 +0000] "GET /a.mp3 HTTP/2.0" 200 100 "cdn" "-" "x" https "-" "-" "-"`
-	in <- `10.0.0.2 - - [26/Apr/2026:21:53:30 +0000] "GET /a.mp3 HTTP/2.0" 200 100 "cdn" "-" "x" https "-" "-" "-"` // 21:52 saved, fails
-	in <- `10.0.0.3 - - [26/Apr/2026:21:54:30 +0000] "GET /a.mp3 HTTP/2.0" 200 100 "cdn" "-" "x" https "-" "-" "-"` // 21:53 saved
+	for i, m := range []int{52, 53, 54} {
+		in <- Line{Text: minuteLine(m, "10.0.0.1"), Inode: 7, End: int64(i + 1)}
+	}
 	close(in)
 	<-done
 
-	require.Len(t, engine.saved, 1, "one save failed, one succeeded; consumer kept running")
-	assert.Equal(t, []int{1, 1}, engine.batches, "the failed minute is not saved again")
-	assert.True(t, engine.saved[0].StartMinute.Equal(time.Date(2026, time.April, 26, 21, 53, 0, 0, time.UTC)),
-		"the saved candle is the 21:53 one (the 21:52 Save failed)")
+	require.Len(t, engine.saved, 2, "one save failed, the others succeeded; consumer kept running")
+	assert.Equal(t, []int{1, 1, 1}, engine.batches, "the failed minute is not saved again")
+	assert.True(t, engine.saved[0].StartMinute.Equal(time.Date(2026, time.April, 26, 21, 53, 0, 0, time.UTC)))
+	assert.True(t, engine.saved[1].StartMinute.Equal(time.Date(2026, time.April, 26, 21, 54, 0, 0, time.UTC)))
+	assert.Equal(t, []store.TailPosition{{Inode: 7, Offset: 2}, {Inode: 7, Offset: 3}}, engine.positions)
 }
 
 func TestConsumeBatchesBacklog(t *testing.T) {
@@ -140,24 +148,23 @@ func TestConsumeBatchesBacklog(t *testing.T) {
 		minutes     int
 		wantBatches []int
 	}{
-		{name: "backlog of a few minutes is one batch", minutes: 5, wantBatches: []int{4}},
-		{name: "backlog over maxBatch is split", minutes: maxBatch + 501, wantBatches: []int{maxBatch, 500}},
+		{name: "backlog of a few minutes is one batch, then the final flush", minutes: 5, wantBatches: []int{4, 1}},
+		{name: "backlog over maxBatch is split", minutes: maxBatch + 501, wantBatches: []int{maxBatch, 500, 1}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			// every line is queued before Consume starts, as when the tailer reads an existing log
-			in := make(chan string, tc.minutes)
+			texts := make([]string, tc.minutes)
 			for m := range tc.minutes {
-				in <- minuteLine(m, "10.0.0.1")
+				texts[m] = minuteLine(m, "10.0.0.1")
 			}
-			close(in)
 			engine := &recordingEngine{}
 			filter, err := NewFilter(nil, nil, nil, nil)
 			require.NoError(t, err)
-			Consume(in, filter, &store.Aggregator{}, engine)
+			Consume(lineChan(texts...), filter, &store.Aggregator{}, engine, "")
 
 			assert.Equal(t, tc.wantBatches, engine.batches)
-			require.Equal(t, tc.minutes-1, len(engine.saved), "every minute but the last, which the aggregator still holds")
+			require.Equal(t, tc.minutes, len(engine.saved))
 			for i, c := range engine.saved {
 				assert.Equal(t, 1, c.Nodes["all"].Volume, "minute %d", i)
 			}
@@ -168,39 +175,39 @@ func TestConsumeBatchesBacklog(t *testing.T) {
 func TestConsumeSavesEachCandleWhenCaughtUp(t *testing.T) {
 	// an unbuffered channel never has a line waiting, as when tailing a live log: each candle is
 	// saved as soon as the aggregator emits it, without waiting for more
-	in := make(chan string)
+	in := make(chan Line)
 	engine := &recordingEngine{}
 	filter, err := NewFilter(nil, nil, nil, nil)
 	require.NoError(t, err)
 	done := make(chan struct{})
 	go func() {
-		Consume(in, filter, &store.Aggregator{}, engine)
+		Consume(in, filter, &store.Aggregator{}, engine, "")
 		close(done)
 	}()
 	for m := range 4 {
-		in <- minuteLine(m, "10.0.0.1")
+		in <- Line{Text: minuteLine(m, "10.0.0.1"), Inode: 7, End: int64(m + 1)}
 	}
 	close(in)
 	<-done
-	assert.Equal(t, []int{1, 1, 1}, engine.batches)
-	assert.Len(t, engine.saved, 3)
+	assert.Equal(t, []int{1, 1, 1, 1}, engine.batches, "three minute boundaries, then the final flush")
+	assert.Len(t, engine.saved, 4)
 }
 
 func TestConsumeSavesBacklogBeforeMoreLinesArrive(t *testing.T) {
 	// the backlog ends on a line that emits no candle (a second line in the last minute), and
 	// the log then goes quiet with the channel still open: the held candles must be saved
 	// without waiting for the next minute's line
-	in := make(chan string, 8)
-	for m := range 5 {
-		in <- minuteLine(m, "10.0.0.1")
+	in := make(chan Line, 8)
+	for i, s := range []string{minuteLine(0, "10.0.0.1"), minuteLine(1, "10.0.0.1"), minuteLine(2, "10.0.0.1"),
+		minuteLine(3, "10.0.0.1"), minuteLine(4, "10.0.0.1"), minuteLine(4, "10.0.0.2")} {
+		in <- Line{Text: s, Inode: 7, End: int64(i + 1)}
 	}
-	in <- minuteLine(4, "10.0.0.2")
 	engine := &recordingEngine{}
 	filter, err := NewFilter(nil, nil, nil, nil)
 	require.NoError(t, err)
 	done := make(chan struct{})
 	go func() {
-		Consume(in, filter, &store.Aggregator{}, engine)
+		Consume(in, filter, &store.Aggregator{}, engine, "")
 		close(done)
 	}()
 
@@ -211,4 +218,77 @@ func TestConsumeSavesBacklogBeforeMoreLinesArrive(t *testing.T) {
 	}, time.Second, 10*time.Millisecond, "minutes 0-3 saved while the channel is open and empty")
 	close(in)
 	<-done
+}
+
+func TestConsumeRecordsPosition(t *testing.T) {
+	// lines a, b in minute 0, c in minute 1, d (filtered) and e in minute 2
+	texts := []string{minuteLine(0, "10.0.0.1"), minuteLine(0, "10.0.0.2"), minuteLine(1, "10.0.0.1"),
+		`10.0.0.9 - - [26/Apr/2026:21:02:10 +0000] "GET /x.html HTTP/2.0" 200 1 "cdn" "-" "x" https "-" "-" "-"`,
+		minuteLine(2, "10.0.0.1")}
+	ends := make([]int64, len(texts))
+	var end int64
+	for i, s := range texts {
+		end += int64(len(s)) + 1
+		ends[i] = end
+	}
+
+	t.Run("each save records where the first uncounted line starts", func(t *testing.T) {
+		// unbuffered, so every candle is saved as it is emitted
+		in := make(chan Line)
+		engine := &recordingEngine{}
+		filter, err := NewFilter(nil, nil, []string{"*.mp3"}, nil)
+		require.NoError(t, err)
+		done := make(chan struct{})
+		go func() {
+			Consume(in, filter, &store.Aggregator{}, engine, "/var/log/access.log")
+			close(done)
+		}()
+		for i, s := range texts {
+			in <- Line{Text: s, Inode: 7, End: ends[i]}
+		}
+		close(in)
+		<-done
+		assert.Equal(t, []store.TailPosition{
+			{Inode: 7, Offset: ends[1]}, // minute 0 saved when c arrived: c is not counted yet
+			{Inode: 7, Offset: ends[3]}, // minute 1 saved when e arrived: d was filtered, e starts at its end
+			{Inode: 7, Offset: ends[4]}, // minute 2 flushed at the end: everything read is counted
+		}, engine.positions)
+	})
+
+	t.Run("filtered lines alone still move the position at the end", func(t *testing.T) {
+		engine := &recordingEngine{}
+		filter, err := NewFilter(nil, nil, []string{"*.mp3"}, nil)
+		require.NoError(t, err)
+		Consume(lineChan(texts[3]), filter, &store.Aggregator{}, engine, "/var/log/access.log")
+		assert.Empty(t, engine.saved)
+		assert.Equal(t, []store.TailPosition{{Inode: 7, Offset: int64(len(texts[3]) + 1)}},
+			engine.positions)
+	})
+}
+
+func TestConsumeNoPositionBeforeTheFirstLine(t *testing.T) {
+	// a candle emitted by the very first line holds nothing from this log, so it records no position
+	agg := &store.Aggregator{}
+	_, _ = agg.Store(store.LogRecord{FromIP: "9.9.9.9", FileName: "/x.mp3", DestHost: "rlb", Date: time.Date(2026, 4, 26, 20, 0, 0, 0, time.UTC)})
+	engine := &recordingEngine{}
+	filter, err := NewFilter(nil, nil, nil, nil)
+	require.NoError(t, err)
+	in := make(chan Line)
+	done := make(chan struct{})
+	go func() {
+		Consume(in, filter, agg, engine, "/var/log/access.log")
+		close(done)
+	}()
+	in <- Line{Text: minuteLine(0, "10.0.0.1"), Inode: 7, Head: "h", End: 10}
+	require.Eventually(t, func() bool {
+		engine.mu.Lock()
+		defer engine.mu.Unlock()
+		return len(engine.saved) == 1
+	}, time.Second, 10*time.Millisecond)
+	engine.mu.Lock()
+	assert.Empty(t, engine.positions, "the 20:00 candle came from elsewhere")
+	engine.mu.Unlock()
+	close(in)
+	<-done
+	assert.Equal(t, []store.TailPosition{{Inode: 7, Offset: 10, Head: "h"}}, engine.positions, "the flush at the end records the line")
 }
