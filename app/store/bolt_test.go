@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -208,4 +209,32 @@ func TestBolt_Close(t *testing.T) {
 	s, err := NewBolt(file.Name())
 	require.NoError(t, err)
 	assert.NoError(t, s.Close())
+}
+
+func TestBolt_SaveMany(t *testing.T) {
+	s, err := NewBolt(filepath.Join(t.TempDir(), "stats.bd"))
+	require.NoError(t, err)
+	defer s.Close()
+
+	m0 := time.Date(2026, 4, 26, 21, 0, 0, 0, time.UTC)
+	candle := func(m int, volume int) Candle {
+		c := NewCandle()
+		c.StartMinute = m0.Add(time.Duration(m) * time.Minute)
+		c.Nodes[AllNode] = Info{Volume: volume, Files: map[string]int{"/a.mp3": volume}, Countries: map[string]int{}}
+		return c
+	}
+
+	require.NoError(t, s.Save(candle(0, 1)), "a candle already stored for minute 0")
+	require.NoError(t, s.SaveMany(nil), "an empty batch is a no-op")
+	// minute 0 merges with the stored candle, and minute 1 appears twice in the batch, as when
+	// a minute is split by a shutdown flush; both writes add up
+	require.NoError(t, s.SaveMany([]Candle{candle(0, 2), candle(1, 3), candle(1, 4), candle(2, 5)}))
+
+	got, err := s.Load(context.Background(), m0, m0.Add(time.Hour))
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+	for i, want := range []int{3, 7, 5} {
+		assert.Equal(t, want, got[i].Nodes[AllNode].Volume, "minute %d volume", i)
+		assert.Equal(t, want, got[i].Nodes[AllNode].Files["/a.mp3"], "minute %d file count", i)
+	}
 }

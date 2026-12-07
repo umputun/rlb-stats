@@ -44,33 +44,54 @@ func (s *Bolt) Close() error {
 // keys are decimal Unix timestamps; lexicographic ordering matches numeric ordering
 // because all timestamps since 1973 are 10 digits (remains true until 2286).
 func (s *Bolt) Save(candle Candle) (err error) {
-	key := fmt.Appendf(nil, "%d", candle.StartMinute.Unix())
-	err = s.db.Update(func(tx *bolt.Tx) error {
+	return s.SaveMany([]Candle{candle})
+}
+
+// SaveMany stores candles in one transaction, so a backlog of minutes costs one disk sync
+// instead of one per minute. Each candle is merged as Save does. An error before the commit
+// stores none of them; an error from the commit's final sync may leave them stored, so
+// a caller must not save them again.
+func (s *Bolt) SaveMany(candles []Candle) error {
+	if len(candles) == 0 {
+		return nil
+	}
+	err := s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucket)
-		// merge with any candle already stored for this minute so a second write for the
-		// same StartMinute (flush-on-shutdown then restart, or a minute split across
-		// concurrent inserts) adds to it instead of overwriting and losing earlier stats
-		if existing := b.Get(key); existing != nil {
-			var prev Candle
-			if e := json.Unmarshal(existing, &prev); e != nil {
-				// existing entry is unreadable; overwrite it rather than failing the save
-				// and losing the new candle too
-				log.Printf("[WARN] can't unmarshal stored candle for key %s, overwriting: %s", key, e)
-			} else {
-				candle = mergeCandles(prev, candle)
+		for _, candle := range candles {
+			if err := putCandle(b, candle); err != nil {
+				return err
 			}
 		}
-		jdata, jerr := json.Marshal(candle)
-		if jerr != nil {
-			return jerr
-		}
-		return b.Put(key, jdata)
+		return nil
 	})
 	if err != nil {
 		return err
 	}
-	log.Printf("[DEBUG] saved candle, StartMinute=%v", candle.StartMinute.Unix())
+	log.Printf("[DEBUG] saved %d candle(s), last StartMinute=%v", len(candles), candles[len(candles)-1].StartMinute.Unix())
 	return nil
+}
+
+// putCandle writes one candle under its minute key, merging it with any candle already
+// stored for that minute so a second write for the same StartMinute (flush-on-shutdown then
+// restart, or a minute split across concurrent inserts) adds to it instead of overwriting
+// and losing earlier stats.
+func putCandle(b *bolt.Bucket, candle Candle) error {
+	key := fmt.Appendf(nil, "%d", candle.StartMinute.Unix())
+	if existing := b.Get(key); existing != nil {
+		var prev Candle
+		if e := json.Unmarshal(existing, &prev); e != nil {
+			// existing entry is unreadable; overwrite it rather than failing the save
+			// and losing the new candle too
+			log.Printf("[WARN] can't unmarshal stored candle for key %s, overwriting: %s", key, e)
+		} else {
+			candle = mergeCandles(prev, candle)
+		}
+	}
+	jdata, err := json.Marshal(candle)
+	if err != nil {
+		return err
+	}
+	return b.Put(key, jdata)
 }
 
 // TimeRange returns the oldest and newest candle timestamps in the store.

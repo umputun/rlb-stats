@@ -85,6 +85,9 @@ func Parse(line string) (Parsed, error) {
 	if err != nil {
 		return Parsed{}, fmt.Errorf("parse time %q: %w", g["time"], err)
 	}
+	if !store.OffsetInRange(t) {
+		return Parsed{}, fmt.Errorf("%w: time zone offset out of range in %q", ErrBadLine, g["time"])
+	}
 
 	status, err := strconv.Atoi(g["status"])
 	if err != nil {

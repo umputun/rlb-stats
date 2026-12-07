@@ -430,6 +430,11 @@ func (s *Server) insert(w http.ResponseWriter, r *http.Request) {
 		rest.SendErrorJSON(w, r, log.Default(), http.StatusBadRequest, errors.New("missing field in JSON"), "missing field in JSON: ts")
 		return
 	}
+	if !store.OffsetInRange(l.Date) {
+		rest.SendErrorJSON(w, r, log.Default(), http.StatusBadRequest, errors.New("time zone offset out of range"),
+			"time zone offset out of range in ts")
+		return
+	}
 	if l.DestHost == "" {
 		rest.SendErrorJSON(w, r, log.Default(), http.StatusBadRequest, errors.New("missing field in JSON"), "missing field in JSON: dest")
 		return

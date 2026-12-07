@@ -41,6 +41,14 @@ type LogRecord struct {
 	Country  string    `json:"country,omitempty"`
 }
 
+// OffsetInRange reports whether t's time zone offset is under a day. Parsing, JSON decoding
+// included, accepts offsets up to ±24:60, but a candle holding a time whose offset is a day or
+// more cannot be encoded to JSON, and a save that fails on it loses every candle saved with it.
+func OffsetInRange(t time.Time) bool {
+	_, offset := t.Zone()
+	return offset > -24*3600 && offset < 24*3600
+}
+
 // NewCandle create empty candle
 func NewCandle() (c Candle) {
 	c.Nodes = map[string]Info{}
