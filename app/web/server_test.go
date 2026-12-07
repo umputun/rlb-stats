@@ -552,7 +552,7 @@ func TestServerDashboardNodes(t *testing.T) {
 		status, body := get(t, ts.URL+"/fragment/dashboard?period=1h&node="+url.QueryEscape("a&b+c.example"))
 		require.Equal(t, http.StatusOK, status)
 		assert.Contains(t, body, "<h3>5</h3>")
-		assert.Contains(t, body, `period=12h&node=a%26b%2Bc.example"`, "the node name is query-encoded in the period buttons")
+		assert.Contains(t, body, `period=12h&node=a%26b%2Bc.example&horizon=7d"`, "the node name is query-encoded in the period buttons")
 	})
 
 	t.Run("several nodes: node=all is the aggregate, unknown node is rejected", func(t *testing.T) {
@@ -592,8 +592,8 @@ func TestServerDashboardLongPeriodsAndTable(t *testing.T) {
 			require.NoError(t, resp.Body.Close())
 			require.Equal(t, http.StatusOK, resp.StatusCode)
 			body := string(b)
-			assert.Contains(t, body, `period=90d"`)
-			assert.Contains(t, body, `period=1y"`)
+			assert.Contains(t, body, `period=90d&`)
+			assert.Contains(t, body, `period=1y&`)
 			assert.Contains(t, body, `aria-current="true" class="contrast">`+tc.period+`</button>`)
 			// each wanted candle lies in its own bucket, listed newest first: the bucket that holds
 			// wantTimes[i] starts at or before it and after wantTimes[i+1]
@@ -675,4 +675,47 @@ func TestServerDashboardCountryNames(t *testing.T) {
 	require.NoError(t, resp.Body.Close())
 	assert.Contains(t, string(b), "<td>Germany <small>DE</small></td>")
 	assert.Contains(t, string(b), "<td>ZZ</td>", "an unknown code is shown once, as it is")
+}
+
+func TestServerVelocity(t *testing.T) {
+	engine, err := store.NewBolt(filepath.Join(t.TempDir(), "stats.bd"))
+	require.NoError(t, err)
+	start := time.Now().Add(-10 * 24 * time.Hour).Truncate(time.Minute)
+	release := time.Now().Add(-3 * 24 * time.Hour).Truncate(time.Minute)
+	save := func(at time.Time, file string, n int) {
+		require.NoError(t, engine.Save(store.Candle{StartMinute: at,
+			Nodes: map[string]store.Info{store.AllNode: {Volume: n, Files: map[string]int{file: n}}}}))
+	}
+	save(start, "/old.mp3", 1)
+	save(release, "/rt_podcast935.mp3", 50)
+	save(release.Add(26*time.Hour), "/rt_podcast935.mp3", 7)
+	ts := httptest.NewServer((&Server{Engine: engine, Aggregator: &store.Aggregator{}}).routes())
+	defer ts.Close()
+
+	get := func(url string) (int, string) {
+		resp, err := http.Get(ts.URL + url) //nolint:gosec,noctx // test server url
+		require.NoError(t, err)
+		b, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		return resp.StatusCode, string(b)
+	}
+
+	status, body := get("/fragment/dashboard?period=24h")
+	require.Equal(t, http.StatusOK, status)
+	assert.Contains(t, body, `<section id="velocity">`)
+	assert.Contains(t, body, "<td>rt_podcast935</td>")
+	assert.Contains(t, body, "<td>50</td>", "24-hour count")
+	assert.Contains(t, body, "<td>57</td>", "48-hour count")
+	assert.NotContains(t, body, "<td>old</td>", "a file downloaded on the history's first day is not a release")
+
+	status, body = get("/fragment/dashboard?period=30d&horizon=48h")
+	require.Equal(t, http.StatusOK, status)
+	assert.Contains(t, body, `aria-current="true" class="contrast">48h</button>`)
+	assert.Contains(t, body, `"max":48`)
+	assert.Contains(t, body, `period=12h&horizon=48h"`, "period buttons keep the horizon")
+	assert.Contains(t, body, `period=30d&horizon=24h"`, "horizon buttons keep the period")
+
+	status, _ = get("/fragment/dashboard?horizon=3d")
+	assert.Equal(t, http.StatusBadRequest, status)
 }

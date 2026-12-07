@@ -79,14 +79,18 @@ type badRequestError struct{ msg string }
 
 func (e *badRequestError) Error() string { return e.msg }
 
-// periodAll is the period selector that spans the whole store via TimeRange
-const periodAll = "all"
+// periodAll is the period selector that spans the whole store via TimeRange, and period24h
+// the default
+const (
+	periodAll = "all"
+	period24h = "24h"
+)
 
 // validPeriods maps period parameter values to their durations
 var validPeriods = map[string]time.Duration{
 	"1h":      time.Hour,
 	"12h":     12 * time.Hour,
-	"24h":     24 * time.Hour,
+	period24h: 24 * time.Hour,
 	"10d":     10 * 24 * time.Hour,
 	"30d":     30 * 24 * time.Hour,
 	"90d":     90 * 24 * time.Hour,
@@ -244,11 +248,20 @@ func (s *Server) renderDashboard(w http.ResponseWriter, r *http.Request, tmpl st
 func (s *Server) buildDashboardData(r *http.Request) (*DashboardData, error) {
 	period := r.URL.Query().Get("period")
 	if period == "" {
-		period = "24h"
+		period = period24h
 	}
 	dur, ok := validPeriods[period]
 	if !ok {
 		return nil, &badRequestError{msg: fmt.Sprintf("invalid period %q", period)}
+	}
+
+	// horizon is how many hours of each episode the velocity chart shows
+	horizon := r.URL.Query().Get("horizon")
+	if horizon == "" {
+		horizon = defaultHorizon
+	}
+	if _, ok := validHorizons[horizon]; !ok {
+		return nil, &badRequestError{msg: fmt.Sprintf("invalid horizon %q", horizon)}
 	}
 
 	// node narrows summaries, chart and heatmap to one node; empty means all of them
@@ -342,10 +355,12 @@ func (s *Server) buildDashboardData(r *http.Request) (*DashboardData, error) {
 		partialFrom = time.Time{}
 	}
 	chartJSON, chartRows := buildChartData(ctx, chartCandles, step, view, partialFrom, now, time.Local)
+	velocity := buildVelocityData(computeVelocity(allCandles, now, velocityEpisodes), horizon)
 	data := &DashboardData{
 		Summaries:   summaries,
 		ChartJSON:   chartJSON,
 		ChartRows:   chartRows,
+		Velocity:    velocity,
 		HeatmapJSON: buildHeatmapData(computeHeatmap(chartCandles, view)),
 		Period:      period,
 		Node:        node,

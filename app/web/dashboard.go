@@ -21,6 +21,7 @@ type DashboardData struct {
 	Countries   []CountryStats // top countries across all nodes, nginx tail mode only
 	HeatmapJSON template.JS    // pre-built ECharts heatmap option
 	Period      string         // currently selected period
+	Velocity    VelocityData   // recent episodes' downloads since release, independent of the period
 	Node        string         // selected node, empty for the aggregate of all nodes
 	NodeNames   []string       // nodes to offer in the selector; empty when the store has one node
 }
@@ -288,6 +289,12 @@ func computeHeatmap(candles []store.Candle, node string) []HeatmapCell {
 	return cells
 }
 
+// chartGrid and downloadsAxis are shared by the dashboard's charts
+var (
+	chartGrid     = echartsGrid{Left: "10%", Right: "5%", Bottom: "15%"}
+	downloadsAxis = echartsAxis{Type: "value", Name: "Downloads"}
+)
+
 // echartsBarOption is the ECharts option structure for a bar chart
 type echartsBarOption struct {
 	XAxis   echartsAxis    `json:"xAxis"`
@@ -521,10 +528,10 @@ func buildChartData(ctx context.Context, candles []store.Candle, step time.Durat
 
 	opt := echartsBarOption{
 		XAxis:   echartsAxis{Type: "time"},
-		YAxis:   echartsAxis{Type: "value", Name: "Downloads"},
+		YAxis:   downloadsAxis,
 		Series:  []echartsBar{{Type: "bar", Data: data}},
 		Tooltip: echartsTooltip{Trigger: "axis"},
-		Grid:    echartsGrid{Left: "10%", Right: "5%", Bottom: "15%"},
+		Grid:    chartGrid,
 	}
 
 	b, err := json.Marshal(opt)
@@ -557,7 +564,7 @@ func buildHeatmapData(cells []HeatmapCell) template.JS {
 		VisualMap: echartsVisualMap{Min: 0, Max: maxVal, Calculable: true},
 		Series:    []echartsHeatmap{{Type: "heatmap", Data: data}},
 		Tooltip:   echartsTooltip{Trigger: "item"},
-		Grid:      echartsGrid{Left: "10%", Right: "5%", Bottom: "15%"},
+		Grid:      chartGrid,
 	}
 
 	b, err := json.Marshal(opt)
