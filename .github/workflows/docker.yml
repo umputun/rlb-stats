@@ -118,20 +118,42 @@ jobs:
         username: ${{ github.actor }}
         password: ${{ secrets.PKG_TOKEN }}
 
+    # a workflow_run event names the pushed ref in head_branch without saying whether it was a
+    # branch or a tag, so a v-prefixed name is a release only when a tag of that name points at
+    # the commit that was built; for a branch such as v2-dev no image tag is created and :latest
+    # stays where it is (the build job has still pushed its untagged per-platform digests)
     - name: set docker tag
       id: tag
       env:
         HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        REPO: ${{ github.repository }}
       run: |
+        publish=true
+        is_release=false
         if [[ "$HEAD_BRANCH" == v* ]]; then
-          echo "tag=${HEAD_BRANCH}" >> "$GITHUB_OUTPUT"
-          echo "is_release=true" >> "$GITHUB_OUTPUT"
-        else
-          echo "tag=${HEAD_BRANCH}" >> "$GITHUB_OUTPUT"
-          echo "is_release=false" >> "$GITHUB_OUTPUT"
+          # a failed lookup fails the job instead of passing a real release off as a branch
+          if ! refs=$(git ls-remote --tags "https://github.com/${REPO}.git" "refs/tags/${HEAD_BRANCH}" "refs/tags/${HEAD_BRANCH}^{}"); then
+            echo "::error::can't list the tags of ${REPO}"
+            exit 1
+          fi
+          # an annotated tag lists its commit on the peeled ^{} line, a lightweight tag on its own line
+          tag_sha=$(printf '%s\n' "$refs" | sort -k2 | awk 'END {print $1}')
+          if [[ "$tag_sha" == "$HEAD_SHA" ]]; then
+            is_release=true
+          else
+            publish=false
+            echo "::notice::${HEAD_BRANCH} is not a tag at ${HEAD_SHA}, no image tag is created"
+          fi
         fi
+        {
+          echo "tag=${HEAD_BRANCH}"
+          echo "is_release=${is_release}"
+          echo "publish=${publish}"
+        } >> "$GITHUB_OUTPUT"
 
     - name: create ghcr manifest and push
+      if: steps.tag.outputs.publish == 'true'
       working-directory: /tmp/digests/ghcr
       env:
         TAG: ${{ steps.tag.outputs.tag }}
