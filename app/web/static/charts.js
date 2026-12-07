@@ -26,9 +26,37 @@ function initCharts() {
         }
 
         var theme = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : null;
-        charts.push(echarts.init(container, theme));
-        charts[charts.length - 1].setOption(data);
+        var instance = echarts.init(container, theme);
+        charts.push(instance);
+        var mapName = container.dataset.map;
+        if (!mapName) {
+            instance.setOption(data);
+            return;
+        }
+        // a map chart draws once its shapes are loaded; a failed load leaves it empty and is
+        // tried again on the next swap
+        loadMap(mapName, container.dataset.mapUrl).then(function () {
+            if (!instance.isDisposed()) instance.setOption(data);
+        }, function () {
+            delete mapLoads[mapName];
+        });
     });
+}
+
+// mapLoads holds the fetch of each map's GeoJSON by name, so a period switch reuses it
+var mapLoads = {};
+
+// loadMap fetches a GeoJSON file and registers it with ECharts under name, once
+function loadMap(name, url) {
+    if (!mapLoads[name]) {
+        mapLoads[name] = fetch(url).then(function (resp) {
+            if (!resp.ok) throw new Error("map " + url + ": " + resp.status);
+            return resp.json();
+        }).then(function (geo) {
+            echarts.registerMap(name, geo);
+        });
+    }
+    return mapLoads[name];
 }
 
 // charts holds every instance initCharts created, so the ones whose containers a swap
