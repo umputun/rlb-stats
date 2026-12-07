@@ -1,8 +1,10 @@
 package decoder
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"reflect"
 	"slices"
@@ -22,8 +24,11 @@ type Unmarshaler interface {
 }
 
 // CursorUnmarshaler is implemented by decoders that can decode directly from
-// an immutable cursor and return its proven successor without acquiring a
-// stateful Decoder.
+// an immutable cursor and return its successor without acquiring a stateful
+// Decoder. Implementations must consume and validate the complete value.
+// Successor checks verify decoder identity and recorded origin. A successor from
+// MapReader.End relies on the implementation having completed that reader's
+// counted traversal.
 type CursorUnmarshaler interface {
 	UnmarshalMaxMindDBCursor(cursor Cursor) (Cursor, error)
 }
@@ -65,32 +70,12 @@ func NewWithoutStringCache(buffer []byte) ReflectionDecoder {
 // IsEmptyValueAt checks if the value at the given offset is an empty map or array.
 // Returns true if the value is a map or array with size 0.
 func (d *ReflectionDecoder) IsEmptyValueAt(offset uint) (bool, error) {
-	dataOffset := offset
-	followedPointers := 0
-	for {
-		kindNum, size, newOffset, err := d.decodeCtrlData(dataOffset)
-		if err != nil {
-			return false, err
-		}
-
-		if kindNum == KindPointer {
-			if followedPointers > 0 {
-				return false, mmdberrors.NewInvalidDatabaseError(
-					"invalid pointer to pointer at offset %d",
-					dataOffset,
-				)
-			}
-			followedPointers++
-			dataOffset, _, err = d.decodePointer(size, newOffset)
-			if err != nil {
-				return false, err
-			}
-			continue
-		}
-
-		// Check if it's a map or array with size 0
-		return (kindNum == KindMap || kindNum == KindSlice) && size == 0, nil
+	kindNum, size, _, _, err := d.decodeCtrlDataThroughPointer(offset)
+	if err != nil {
+		return false, err
 	}
+
+	return (kindNum == KindMap || kindNum == KindSlice) && size == 0, nil
 }
 
 // Decode decodes the data value at offset and stores it in the value
@@ -132,18 +117,13 @@ func (d *ReflectionDecoder) Decode(offset uint, v any) error {
 		}
 	case *bool, *int32, *uint, *uint16, *uint32, *uint64, *float32, *float64:
 		result := addressableValue{Value: rv.Elem()}
-		if _, ok := d.tryFastDecodeTyped(offset, result, result.Type()); ok {
+		if _, ok := d.tryFastDecodeTyped(offset, result, 0); ok {
 			return nil
 		}
 	default:
 	}
 
-	result := addressableValue{Value: rv.Elem()}
-	_, err := d.decodeValue(offset, result, 0)
-	if err != nil {
-		return wrapRootDecodeError(err, offset)
-	}
-	return nil
+	return d.decodeRootValue(offset, addressableValue{Value: rv.Elem()})
 }
 
 // DecodeWithBudget supplies a fresh expansion budget for destinations that use
@@ -173,6 +153,39 @@ func (d *ReflectionDecoder) DecodePath(
 // reaches stable storage and before it is published for concurrent use.
 func (d *ReflectionDecoder) PrepareForConcurrentUse() {
 	d.callbackDecoder = &d.DataDecoder
+}
+
+func (d *ReflectionDecoder) decodeRootValue(offset uint, result addressableValue) error {
+	var (
+		ok  bool
+		err error
+	)
+	if result.Kind() == reflect.Struct && result.Type() != bigIntType {
+		if fields := cachedFields(result.Value); !fields.customUnmarshaler {
+			ok, err = d.tryDecodeRootStruct(offset, result, fields)
+		}
+	}
+	if !ok {
+		_, err = d.decodeValue(offset, result, 0)
+	}
+	if err != nil {
+		return wrapRootDecodeError(err, offset)
+	}
+	return nil
+}
+
+func (d *ReflectionDecoder) tryDecodeRootStruct(
+	offset uint,
+	result addressableValue,
+	fields *fieldsType,
+) (bool, error) {
+	if d.budgetRemaining == 0 {
+		bounded := newBudgetedDecoder(d)
+		_, ok, err := bounded.tryDecodeStructWithFields(offset, result, 0, fields)
+		return ok, err
+	}
+	_, ok, err := d.tryDecodeStructWithFields(offset, result, 0, fields)
+	return ok, err
 }
 
 func newBudgetedDecoder(d *ReflectionDecoder) ReflectionDecoder {
@@ -276,7 +289,10 @@ func (d *ReflectionDecoder) structFieldValueIsInlineContainer(offset uint) bool 
 		ctrlByte := d.buffer[offset]
 		if ctrlByte>>5 == byte(KindMap) ||
 			(ctrlByte>>5 == byte(KindExtended) && offset+1 < uint(len(d.buffer)) &&
-				(d.buffer[offset+1] == byte(KindMap-7) ||
+				// Extended type byte 0 is not a valid type, but the
+				// budgeted skip rejects it, while nextValueOffset would
+				// skip it as a scalar.
+				(d.buffer[offset+1] == 0 ||
 					d.buffer[offset+1] == byte(KindSlice-7))) {
 			return true
 		}
@@ -399,23 +415,22 @@ func (d *ReflectionDecoder) nextValueOffsetBudgetedSlow(
 
 func wrapRootDecodeError(err error, offset uint) error {
 	// Check if error already has context (including path), if so just add offset if missing
-	var contextErr mmdberrors.ContextualError
-	if errors.As(err, &contextErr) {
-		if contextErr.Offset != 0 || offset == 0 {
-			return err
+	//nolint:errorlint // Only a direct ContextualError is changed, to preserve wrappers.
+	if contextErr, ok := err.(mmdberrors.ContextualError); ok {
+		if contextErr.Offset == 0 && offset != 0 {
+			contextErr.Offset = offset
+			return contextErr
 		}
-		pathBuilder := mmdberrors.NewPathBuilder()
-		if contextErr.Path != "" && contextErr.Path != "/" {
-			pathBuilder.ParseAndExtend(contextErr.Path)
-		}
-		return mmdberrors.WrapWithContext(contextErr.Err, offset, pathBuilder)
+		return err
+	}
+	if _, ok := errors.AsType[mmdberrors.ContextualError](err); ok {
+		return err
 	}
 
 	// Plain error, add offset
-	return mmdberrors.WrapWithContext(err, offset, nil)
+	return mmdberrors.WrapWithContext(err, offset)
 }
 
-//nolint:gocyclo // Keep path navigation and final depth validation together.
 func (d *ReflectionDecoder) decodePath(
 	offset uint,
 	path []any,
@@ -433,33 +448,14 @@ PATH:
 			size    uint
 			err     error
 		)
-		typeNum, size, offset, err = d.decodeCtrlData(offset)
+		var valueOffset uint
+		typeNum, size, offset, valueOffset, err = d.decodeCtrlDataThroughPointer(offset)
 		if err != nil {
-			return err
-		}
-
-		if typeNum == KindPointer {
-			pointer, _, err := d.decodePointer(size, offset)
-			if err != nil {
-				return err
-			}
-
-			typeNum, size, offset, err = d.decodeCtrlData(pointer)
-			if err != nil {
-				return err
-			}
-
-			// Check for pointer-to-pointer after we've already read the data
-			if typeNum == KindPointer {
-				return mmdberrors.NewInvalidDatabaseError(
-					"invalid pointer to pointer at offset %d",
-					pointer,
-				)
-			}
+			return mmdberrors.WrapWithContext(err, valueOffset)
 		}
 		if typeNum.IsContainer() {
 			if err := d.reserveActiveContainer(typeNum, size); err != nil {
-				return d.wrapError(err, offset)
+				return mmdberrors.WrapWithContext(err, valueOffset)
 			}
 		}
 
@@ -467,20 +463,23 @@ PATH:
 		case string:
 			// We are expecting a map
 			if typeNum != KindMap {
-				return fmt.Errorf("expected a map for %s but found %s", v, typeNum.String())
+				return mmdberrors.WrapWithContext(
+					fmt.Errorf("expected a map for %s but found %s", v, typeNum.String()),
+					valueOffset,
+				)
 			}
 			for range size {
 				var key []byte
 				key, offset, err = d.decodePathKey(offset)
 				if err != nil {
-					return err
+					return mmdberrors.WrapWithContext(err, valueOffset)
 				}
 				if string(key) == v {
 					continue PATH
 				}
 				offset, err = d.nextValueOffsetBudgeted(offset, 1)
 				if err != nil {
-					return err
+					return mmdberrors.WrapWithContext(err, valueOffset)
 				}
 			}
 			// Not found. Maybe return a boolean?
@@ -488,7 +487,10 @@ PATH:
 		case int:
 			// We are expecting an array
 			if typeNum != KindSlice {
-				return fmt.Errorf("expected a slice for %d but found %s", v, typeNum.String())
+				return mmdberrors.WrapWithContext(
+					fmt.Errorf("expected a slice for %d but found %s", v, typeNum.String()),
+					valueOffset,
+				)
 			}
 			var i uint
 			if v < 0 {
@@ -506,7 +508,7 @@ PATH:
 			}
 			offset, err = d.nextValueOffsetBudgeted(offset, i)
 			if err != nil {
-				return err
+				return mmdberrors.WrapWithContext(err, valueOffset)
 			}
 		default:
 			return fmt.Errorf("unexpected path element at index %d (%v): %T", i, v, v)
@@ -519,15 +521,15 @@ PATH:
 		case *any:
 			err := d.decodeAnyWithBudget(offset, resultValue, len(path))
 			if err != nil {
-				return d.wrapError(err, offset)
+				return wrapRootDecodeError(err, offset)
 			}
 			return nil
 		case *string, *[]byte:
-			if d.tryFastDecodePathPayload(offset, resultValue) {
+			if d.tryFastDecodePathPayload(offset, resultValue, len(path)) {
 				return nil
 			}
 		case *bool, *int32, *uint, *uint16, *uint32, *uint64, *float32, *float64:
-			if _, ok := d.tryFastDecodeTyped(offset, resultValue, resultValue.Type()); ok {
+			if _, ok := d.tryFastDecodeTyped(offset, resultValue, len(path)); ok {
 				return nil
 			}
 		default:
@@ -539,7 +541,7 @@ PATH:
 		len(path),
 	)
 	if err != nil {
-		return d.wrapError(err, offset)
+		return wrapRootDecodeError(err, offset)
 	}
 	return nil
 }
@@ -547,6 +549,7 @@ PATH:
 func (d *ReflectionDecoder) tryFastDecodePathPayload(
 	offset uint,
 	result addressableValue,
+	depth int,
 ) bool {
 	if d.budgetRemaining == 0 {
 		if result.Type() == stringType {
@@ -554,8 +557,37 @@ func (d *ReflectionDecoder) tryFastDecodePathPayload(
 		}
 		return d.tryFastDecodeUnbudgetedBytes(offset, result)
 	}
-	_, ok := d.tryFastDecodeTyped(offset, result, result.Type())
+	_, ok := d.tryFastDecodeTyped(offset, result, depth)
 	return ok
+}
+
+// decodeCtrlDataThroughPointer decodes the control data at offset and follows
+// at most 1 pointer. valueOffset is the offset of the value that the returned
+// control data describes. If err is not nil, valueOffset is the offset of the
+// value that caused the error.
+func (d *ReflectionDecoder) decodeCtrlDataThroughPointer(
+	offset uint,
+) (kind Kind, size, dataOffset, valueOffset uint, err error) {
+	kind, size, dataOffset, err = d.decodeCtrlData(offset)
+	if err != nil || kind != KindPointer {
+		return kind, size, dataOffset, offset, err
+	}
+
+	pointer, _, err := d.decodePointer(size, dataOffset)
+	if err != nil {
+		return 0, 0, 0, offset, err
+	}
+	kind, size, dataOffset, err = d.decodeCtrlData(pointer)
+	if err != nil {
+		return 0, 0, 0, pointer, err
+	}
+	if kind == KindPointer {
+		return 0, 0, 0, offset, mmdberrors.NewInvalidDatabaseError(
+			"invalid pointer to pointer at offset %d",
+			pointer,
+		)
+	}
+	return kind, size, dataOffset, pointer, nil
 }
 
 func (d *ReflectionDecoder) decodePathKey(offset uint) ([]byte, uint, error) {
@@ -569,76 +601,11 @@ func (d *ReflectionDecoder) decodePathKey(offset uint) ([]byte, uint, error) {
 	return key, nextOffset, nil
 }
 
-// wrapError wraps an error with context information when an error occurs.
-// Zero allocation on happy path - only allocates when error != nil.
-func (*ReflectionDecoder) wrapError(err error, offset uint) error {
-	if err == nil {
-		return nil
-	}
-	// Only wrap with context when an error actually occurs
-	return mmdberrors.WrapWithContext(err, offset, nil)
-}
-
-// wrapErrorWithMapKey wraps an error with map key context, building path retroactively.
-// Zero allocation on happy path - only allocates when error != nil.
-func (*ReflectionDecoder) wrapErrorWithMapKey(err error, key string) error {
-	return wrapErrorWithPath(err, func(pathBuilder *mmdberrors.PathBuilder) {
-		pathBuilder.PrependMap(key)
-	})
-}
-
-// wrapErrorWithSliceIndex wraps an error with slice index context, building path retroactively.
-// Zero allocation on happy path - only allocates when error != nil.
-func (*ReflectionDecoder) wrapErrorWithSliceIndex(err error, index int) error {
-	return wrapErrorWithPath(err, func(pathBuilder *mmdberrors.PathBuilder) {
-		pathBuilder.PrependSlice(index)
-	})
-}
-
-func wrapErrorWithPath(err error, prepend func(*mmdberrors.PathBuilder)) error {
-	if err == nil {
-		return nil
-	}
-
-	var contextErr mmdberrors.ContextualError
-	if errors.As(err, &contextErr) {
-		pathBuilder := mmdberrors.NewPathBuilder()
-		if contextErr.Path != "" && contextErr.Path != "/" {
-			pathBuilder.ParseAndExtend(contextErr.Path)
-		}
-		prepend(pathBuilder)
-		return mmdberrors.WrapWithContext(contextErr.Err, contextErr.Offset, pathBuilder)
-	}
-
-	pathBuilder := mmdberrors.NewPathBuilder()
-	prepend(pathBuilder)
-	return mmdberrors.WrapWithContext(err, 0, pathBuilder)
-}
-
-func (d *ReflectionDecoder) decode(
-	offset uint,
-	result reflect.Value,
-) (uint, error) {
-	// Skip makeAddressable's boxing copy whenever result is already addressable.
-	// The common Decode(&v) entry passes a non-addressable pointer, but its
-	// Elem() is addressable, so we can decode through it directly. Callers that
-	// already supplied an addressable Value (e.g., a struct field) take the
-	// CanAddr branch. Only non-addressable, non-pointer values need
-	// makeAddressable, which allocates.
-	if result.Kind() == reflect.Pointer && !result.IsNil() {
-		return d.decodeValue(offset, addressableValue{Value: result.Elem()}, 0)
-	}
-	if result.CanAddr() {
-		return d.decodeValue(offset, addressableValue{Value: result}, 0)
-	}
-	return d.decodeValue(offset, makeAddressable(result), 0)
-}
-
 func (d *ReflectionDecoder) decodeValue(
 	offset uint,
 	result addressableValue,
 	depth int,
-) (newOffset uint, retErr error) {
+) (uint, error) {
 	return d.decodeValueImpl(offset, result, depth, true)
 }
 
@@ -650,7 +617,7 @@ func (d *ReflectionDecoder) decodeValueSkipUnmarshaler(
 	offset uint,
 	result addressableValue,
 	depth int,
-) (newOffset uint, retErr error) {
+) (uint, error) {
 	return d.decodeValueImpl(offset, result, depth, false)
 }
 
@@ -659,37 +626,14 @@ func (d *ReflectionDecoder) decodeValueImpl(
 	result addressableValue,
 	depth int,
 	checkUnmarshaler bool,
-) (newOffset uint, retErr error) {
+) (uint, error) {
 	if depth > maximumDataStructureDepth {
 		return 0, mmdberrors.NewInvalidDatabaseError(
 			"exceeded maximum data structure depth; database is likely corrupt",
 		)
 	}
 
-	var allocated1, allocated2 reflect.Value
-	var allocatedMore []reflect.Value
-	allocatedCount := 0
-
-	defer func() {
-		if retErr == nil {
-			return
-		}
-		switch allocatedCount {
-		case 0:
-			// no-op
-		case 1:
-			allocated1.SetZero()
-		case 2:
-			allocated2.SetZero()
-			allocated1.SetZero()
-		default:
-			for _, pointer := range slices.Backward(allocatedMore) {
-				pointer.SetZero()
-			}
-			allocated2.SetZero()
-			allocated1.SetZero()
-		}
-	}()
+	var allocated allocatedPointers
 
 	// Apply the original indirect logic to handle pointers and interfaces properly
 	for {
@@ -698,7 +642,7 @@ func (d *ReflectionDecoder) decodeValueImpl(
 		if result.Kind() == reflect.Interface && !result.IsNil() {
 			e := result.Elem()
 			if e.Kind() == reflect.Pointer && !e.IsNil() {
-				result = addressableValue{e, result.forcedAddr}
+				result = addressableValue{Value: e}
 				continue
 			}
 		}
@@ -709,20 +653,11 @@ func (d *ReflectionDecoder) decodeValueImpl(
 
 		if result.IsNil() {
 			result.Set(reflect.New(result.Type().Elem()))
-			switch allocatedCount {
-			case 0:
-				allocated1 = result.Value
-			case 1:
-				allocated2 = result.Value
-			default:
-				allocatedMore = append(allocatedMore, result.Value)
-			}
-			allocatedCount++
+			allocated.record(result.Value)
 		}
 
 		result = addressableValue{
-			result.Elem(),
-			false,
+			Value: result.Elem(),
 		} // dereferenced pointer is always addressable
 	}
 
@@ -732,20 +667,32 @@ func (d *ReflectionDecoder) decodeValueImpl(
 	// destination cannot match, avoiding reflective type assertions entirely.
 	if checkUnmarshaler && result.CanAddr() && mayImplementUnmarshaler(result.Type()) {
 		if next, handled, err := d.tryCustomUnmarshal(offset, result.Addr()); handled {
+			if err != nil {
+				allocated.rollback()
+			}
 			return next, err
 		}
 	}
 
 	typeNum, size, newOffset, err := d.decodeCtrlData(offset)
 	if err != nil {
+		allocated.rollback()
 		return 0, err
 	}
 
 	if typeNum != KindPointer && result.Kind() == reflect.Uintptr {
-		result.Set(reflect.ValueOf(uintptr(offset)))
-		return d.nextValueOffsetBudgeted(offset, 1)
+		result.SetUint(uint64(offset))
+		next, err := d.nextValueOffsetBudgeted(offset, 1)
+		if err != nil {
+			allocated.rollback()
+		}
+		return next, err
 	}
-	return d.decodeFromType(typeNum, size, newOffset, result, depth+1)
+	next, err := d.decodeFromType(typeNum, size, newOffset, result, depth+1)
+	if err != nil {
+		allocated.rollback()
+	}
+	return next, err
 }
 
 func (d *ReflectionDecoder) tryCustomUnmarshal(
@@ -991,7 +938,7 @@ func (d *ReflectionDecoder) unmarshalMap(
 			if err := d.validateContainerSize(KindMap, size, offset, depth); err != nil {
 				return 0, err
 			}
-			// Create map directly without makeAddressable wrapper
+			// Create the map directly. A map value does not need to be addressable.
 			mapVal := reflect.ValueOf(make(map[string]any, size))
 			rv := addressableValue{Value: mapVal}
 			newOffset, err := d.decodeMap(size, offset, rv, depth)
@@ -1020,12 +967,9 @@ func (d *ReflectionDecoder) unmarshalPointer(
 
 	// Check for pointer-to-pointer by looking at what we're about to decode
 	// This is done efficiently by checking the control byte at the pointer location
+	// An extended type cannot encode a pointer, so only the control byte can.
 	controlByte := d.buffer[pointer]
-	kind := Kind(controlByte >> 5)
-	if kind == KindExtended && pointer+1 < uint(len(d.buffer)) {
-		kind = Kind(d.buffer[pointer+1] + 7)
-	}
-	if kind == KindPointer {
+	if Kind(controlByte>>5) == KindPointer {
 		return 0, mmdberrors.NewInvalidDatabaseError(
 			"invalid pointer to pointer at offset %d",
 			pointer,
@@ -1061,13 +1005,8 @@ func (d *ReflectionDecoder) unmarshalSlice(
 		bounded := newBudgetedDecoder(d)
 		return bounded.unmarshalSlice(size, offset, result, depth)
 	}
-	if err := d.reserveActiveContainer(KindSlice, size); err != nil {
+	if err := d.reserveAndValidateSlice(size, offset, result, depth); err != nil {
 		return 0, err
-	}
-	if (result.Kind() != reflect.Slice || result.IsNil() || result.Cap() < int(size)) && size > 0 {
-		if err := d.validateContainerSize(KindSlice, size, offset, depth); err != nil {
-			return 0, err
-		}
 	}
 
 	switch result.Kind() {
@@ -1076,7 +1015,7 @@ func (d *ReflectionDecoder) unmarshalSlice(
 	case reflect.Interface:
 		if result.NumMethod() == 0 {
 			a := []any{}
-			// Create slice directly without makeAddressable wrapper
+			// Decode into the addressable slice directly.
 			sliceVal := reflect.ValueOf(&a).Elem()
 			rv := addressableValue{Value: sliceVal}
 			newOffset, err := d.decodeSlice(size, offset, rv, depth)
@@ -1087,6 +1026,21 @@ func (d *ReflectionDecoder) unmarshalSlice(
 		// Fall through to error return
 	}
 	return 0, mmdberrors.NewUnmarshalTypeStrError("array", result.Type())
+}
+
+func (d *ReflectionDecoder) reserveAndValidateSlice(
+	size uint,
+	offset uint,
+	result addressableValue,
+	depth int,
+) error {
+	if err := d.reserveActiveContainer(KindSlice, size); err != nil {
+		return err
+	}
+	if (result.Kind() != reflect.Slice || result.IsNil() || result.Cap() < int(size)) && size > 0 {
+		return d.validateContainerSize(KindSlice, size, offset, depth)
+	}
+	return nil
 }
 
 func (d *ReflectionDecoder) validateContainerSize(
@@ -1441,36 +1395,11 @@ func (d *ReflectionDecoder) unmarshalUint(
 		return 0, err
 	}
 
-	// Fast path for exact type matches (inspired by json/v2 fast paths)
-	switch result.Kind() {
-	case reflect.Uint32:
-		if uintType == 32 && value <= 0xFFFFFFFF {
-			result.SetUint(value)
-			return newOffset, nil
-		}
-	case reflect.Uint64:
-		if uintType == 64 {
-			result.SetUint(value)
-			return newOffset, nil
-		}
-	case reflect.Uint16:
-		if uintType == 16 && value <= 0xFFFF {
-			result.SetUint(value)
-			return newOffset, nil
-		}
-	case reflect.Uint8:
-		if uintType == 16 && value <= 0xFF { // uint8 often stored as uint16 in MMDB
-			result.SetUint(value)
-			return newOffset, nil
-		}
-	default:
-		// Fall through to general unmarshaling logic
-	}
-
 	switch result.Kind() {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		// A value above math.MaxInt64 would wrap to a negative int64.
 		n := int64(value)
-		if !result.OverflowInt(n) {
+		if value <= math.MaxInt64 && !result.OverflowInt(n) {
 			result.SetInt(n)
 			return newOffset, nil
 		}
@@ -1565,6 +1494,7 @@ func (d *ReflectionDecoder) decodeMap(
 		// Reuse keyValue by zeroing it
 		keyValue.SetZero()
 		keyOffset := offset
+		var rawKey []byte
 		if plainStringKey {
 			var key string
 			if d.budgetRemaining == 0 {
@@ -1577,14 +1507,13 @@ func (d *ReflectionDecoder) decodeMap(
 			}
 			keyValue.SetString(key)
 		} else {
-			var key []byte
-			key, offset, err = d.decodeKey(offset)
+			rawKey, offset, err = d.decodeKey(offset)
 			if err != nil {
 				return 0, err
 			}
 			// Custom callbacks bypass reflection's payload accounting.
 			if customKey && d.budgetRemaining != 0 {
-				if err := d.reserveExactPayload(uint(len(key))); err != nil {
+				if err := d.reserveExactPayload(uint(len(rawKey))); err != nil {
 					return 0, err
 				}
 			}
@@ -1596,7 +1525,7 @@ func (d *ReflectionDecoder) decodeMap(
 				_, err = d.decodeValue(keyOffset, keyValue, depth)
 			}
 			if err != nil {
-				return 0, d.wrapErrorWithMapKey(err, string(key))
+				return 0, mmdberrors.PrependPath(err, string(rawKey))
 			}
 		}
 
@@ -1605,7 +1534,7 @@ func (d *ReflectionDecoder) decodeMap(
 
 		decoded := false
 		if elemFast {
-			if fastOffset, ok := d.tryFastDecodeTyped(offset, elemValue, elemType); ok {
+			if fastOffset, ok := d.tryFastDecodeTyped(offset, elemValue, depth); ok {
 				offset = fastOffset
 				decoded = true
 			}
@@ -1617,7 +1546,12 @@ func (d *ReflectionDecoder) decodeMap(
 				offset, err = d.decodeValueSkipUnmarshaler(offset, elemValue, depth)
 			}
 			if err != nil {
-				return 0, d.wrapErrorWithMapKey(err, keyValue.String())
+				// Report the database key. Only a plain string key is sure
+				// to hold the same text.
+				if plainStringKey {
+					return 0, mmdberrors.PrependPath(err, keyValue.String())
+				}
+				return 0, mmdberrors.PrependPath(err, string(rawKey))
 			}
 		}
 
@@ -1634,10 +1568,7 @@ func (d *ReflectionDecoder) decodeBudgetedStringKey(offset uint) (string, uint, 
 	if err := d.reserveExactPayload(uint(len(key))); err != nil {
 		return "", 0, err
 	}
-	if d.stringCache == nil {
-		return string(key), nextOffset, nil
-	}
-	return d.stringCache.internAt(cacheOffset, key), nextOffset, nil
+	return d.decodeStringBytes(cacheOffset, key), nextOffset, nil
 }
 
 // unmarshalValidatedMapKey invokes a custom map-key decoder after decodeKey
@@ -1669,48 +1600,115 @@ func (d *ReflectionDecoder) decodeSlice(
 	result addressableValue,
 	depth int,
 ) (uint, error) {
-	elemType := result.Type().Elem()
-	elemMayUnmarshal := typeMayImplementUnmarshaler(elemType)
-	elemFast := !elemMayUnmarshal && isFastDecodeType(elemType)
-	sliceLen := int(size)
-	if result.IsNil() || result.Cap() < sliceLen {
-		result.Set(reflect.MakeSlice(result.Type(), sliceLen, sliceLen))
-	} else {
-		// Reuse the caller's backing array. Two clears are needed: the first
-		// zeroes [0:sliceLen] so element fields not present in the new data
-		// (e.g., omitted struct keys) don't carry forward; the second zeroes
-		// (sliceLen:oldLen] so the now-hidden tail drops any pointer-like
-		// references it held, letting the GC reclaim them.
-		oldLen := result.Len()
-		result.SetLen(sliceLen)
-		result.Clear()
-		if oldLen > sliceLen {
-			result.Slice(sliceLen, oldLen).Clear()
+	elemInfo := cachedSliceElemInfo(result.Type().Elem())
+	return d.decodeSliceElements(
+		size,
+		offset,
+		result,
+		depth,
+		elemInfo.dispatch,
+		elemInfo.structFields,
+	)
+}
+
+func (d *ReflectionDecoder) decodeSliceElements(
+	size uint,
+	dataOffset uint,
+	result addressableValue,
+	decodeDepth int,
+	elemDispatch fieldDispatch,
+	elemStructFields *fieldsType,
+) (uint, error) {
+	prepareSlice(result, int(size))
+
+	// Select scalar dispatch once to avoid a type switch for each element.
+	if elemDispatch == dispatchFast {
+		for i := range size {
+			elemValue := addressableValue{Value: result.Index(int(i))}
+			if fastOffset, ok := d.tryFastDecodeTyped(dataOffset, elemValue, decodeDepth); ok {
+				dataOffset = fastOffset
+				continue
+			}
+			var err error
+			dataOffset, err = d.decodeValueSkipUnmarshaler(dataOffset, elemValue, decodeDepth)
+			if err != nil {
+				return 0, mmdberrors.PrependIndex(err, int(i))
+			}
 		}
+		return dataOffset, nil
 	}
 
 	for i := range size {
 		var err error
 		elemValue := addressableValue{Value: result.Index(int(i))}
-		decoded := false
-		if elemFast {
-			if fastOffset, ok := d.tryFastDecodeTyped(offset, elemValue, elemType); ok {
-				offset = fastOffset
-				decoded = true
+		switch elemDispatch {
+		case dispatchString:
+			if fastOffset, ok := d.tryFastDecodeString(dataOffset, elemValue, decodeDepth); ok {
+				dataOffset = fastOffset
+				continue
 			}
+			dataOffset, err = d.decodeValueSkipUnmarshaler(dataOffset, elemValue, decodeDepth)
+		case dispatchStruct:
+			var ok bool
+			if fastPathDepthOK(decodeDepth, true) {
+				dataOffset, ok, err = d.tryDecodeStructWithFields(
+					dataOffset,
+					elemValue,
+					decodeDepth,
+					elemStructFields,
+				)
+			}
+			if !ok {
+				dataOffset, err = d.decodeValueSkipUnmarshaler(dataOffset, elemValue, decodeDepth)
+			}
+		case dispatchPointerStruct:
+			var ok bool
+			if fastPathDepthOK(decodeDepth, true) {
+				dataOffset, ok, err = d.tryDecodePointerStructWithFields(
+					dataOffset,
+					elemValue,
+					decodeDepth,
+					elemStructFields,
+				)
+			}
+			if !ok {
+				dataOffset, err = d.decodeValueSkipUnmarshaler(dataOffset, elemValue, decodeDepth)
+			}
+		case dispatchUnmarshaler:
+			dataOffset, err = d.decodeValue(dataOffset, elemValue, decodeDepth)
+		default:
+			dataOffset, err = d.decodeValueSkipUnmarshaler(dataOffset, elemValue, decodeDepth)
 		}
-		if !decoded {
-			if elemMayUnmarshal {
-				offset, err = d.decodeValue(offset, elemValue, depth)
-			} else {
-				offset, err = d.decodeValueSkipUnmarshaler(offset, elemValue, depth)
-			}
-			if err != nil {
-				return 0, d.wrapErrorWithSliceIndex(err, int(i))
-			}
+		if err != nil {
+			return 0, mmdberrors.PrependIndex(err, int(i))
 		}
 	}
-	return offset, nil
+	return dataOffset, nil
+}
+
+func prepareSlice(result addressableValue, sliceLen int) {
+	switch {
+	case result.IsNil() || result.Cap() < sliceLen:
+		if sliceLen == 0 {
+			result.Set(reflect.MakeSlice(result.Type(), 0, 0))
+			return
+		}
+		if !result.IsNil() {
+			result.SetZero()
+		}
+		result.Grow(sliceLen)
+		result.SetLen(sliceLen)
+		result.SetCap(sliceLen)
+	case result.Len() > sliceLen:
+		// Clear [0:oldLen] before shrinking so both the active prefix and the
+		// now-hidden tail (sliceLen:oldLen] are zeroed without allocating a
+		// temporary sub-slice Value.
+		result.Clear()
+		result.SetLen(sliceLen)
+	default:
+		result.SetLen(sliceLen)
+		result.Clear()
+	}
 }
 
 func (d *ReflectionDecoder) decodeStruct(
@@ -1752,7 +1750,7 @@ func (d *ReflectionDecoder) decodeStructWithFields(
 		// optimization: https://github.com/golang/go/issues/3512
 		entry := &fields.offsetFields[keyOffset&(fieldOffsetCacheSlots-1)]
 		fieldInfo := entry.Load()
-		ok := fieldInfo != nil && fieldInfo.name == string(key)
+		ok := fieldInfo != nil && fieldInfo.matchesKey(key)
 		if !ok {
 			fieldInfo, ok = fields.fieldForKey(key)
 			if ok && entry.Load() == nil {
@@ -1760,62 +1758,53 @@ func (d *ReflectionDecoder) decodeStructWithFields(
 			}
 		}
 		if !ok {
-			if d.structFieldValueIsInlineContainer(offset) {
-				offset, err = d.nextValueOffsetBudgetedSlow(offset, 1)
-			} else {
-				// Scalars consume work proportional to their inline encoding, and
-				// pointer tokens are skipped without expanding their targets.
-				offset, err = d.nextValueOffset(offset, 1)
-			}
+			offset, err = d.skipStructFieldValue(offset)
 			if err != nil {
 				return 0, err
 			}
 			continue
 		}
 
-		// Defer uncommon embedded-pointer initialization until the field is
-		// actually needed. For maxsize fields, validate before that allocation.
-		fieldValue := result.fieldByIndex(fieldInfo.index0, fieldInfo.index, false)
-		if !fieldValue.IsValid() {
-			if fieldInfo.dispatch == dispatchMaxSize {
-				err = (Cursor{
-					decoder: &d.DataDecoder,
-					offset:  offset,
-				}).CheckMaxSize(fieldInfo.maxSizeKinds, fieldInfo.maxSize)
-				if err != nil {
-					return 0, d.wrapErrorWithMapKey(err, string(key))
-				}
-			}
-			fieldValue = result.fieldByIndex(fieldInfo.index0, fieldInfo.index, true)
+		fieldValue := addressableValue{
+			Value: result.Field(fieldInfo.index0),
 		}
-		if !fieldValue.IsValid() {
-			// Field access failed, skip this field
-			if d.structFieldValueIsInlineContainer(offset) {
-				offset, err = d.nextValueOffsetBudgetedSlow(offset, 1)
-			} else {
-				offset, err = d.nextValueOffset(offset, 1)
-			}
+		if len(fieldInfo.index) != 0 {
+			var skip bool
+			fieldValue, offset, skip, err = d.resolveEmbeddedStructField(
+				offset,
+				result,
+				fieldValue,
+				fieldInfo,
+				key,
+			)
 			if err != nil {
 				return 0, err
 			}
-			continue
+			if skip {
+				continue
+			}
 		}
 
-		// Dispatch on the precomputed strategy. The fast-path case has a
-		// runtime guard for embedded fields (len(index) > 0): the
-		// fast-path decoders bypass embedded-pointer initialization,
-		// which is the caller's responsibility on the slow path.
+		// Dispatch on the precomputed strategy. Embedded fields (len(index) > 0)
+		// have already had their pointer chain resolved above.
 		switch fieldInfo.dispatch {
-		case dispatchFast:
-			if len(fieldInfo.index) == 0 {
-				if fastOffset, ok := d.tryFastDecodeTyped(
-					offset,
-					fieldValue,
-					fieldInfo.fieldType,
-				); ok {
-					offset = fastOffset
+		case dispatchString:
+			// Inline string dispatch avoids a call for each string field.
+			// Keep this copy in sync with tryFastDecodeString.
+			if fastPathDepthOK(depth, true) {
+				if value, cacheOffset, nextOffset, keyErr := d.decodeKeyAt(offset); keyErr == nil &&
+					uint(len(value)) <= uint(d.payloadRemaining) {
+					d.payloadRemaining -= uint32(len(value))
+					fieldValue.SetString(d.decodeStringBytes(cacheOffset, value))
+					offset = nextOffset
 					continue
 				}
+			}
+			offset, err = d.decodeValueSkipUnmarshaler(offset, fieldValue, depth)
+		case dispatchFast:
+			if fastOffset, ok := d.tryFastDecodeTyped(offset, fieldValue, depth); ok {
+				offset = fastOffset
+				continue
 			}
 			offset, err = d.decodeValueSkipUnmarshaler(offset, fieldValue, depth)
 		case dispatchUnmarshaler:
@@ -1842,6 +1831,17 @@ func (d *ReflectionDecoder) decodeStructWithFields(
 			if !ok {
 				offset, err = d.decodeValueSkipUnmarshaler(offset, fieldValue, depth)
 			}
+		case dispatchSlice:
+			var ok bool
+			offset, ok, err = d.tryDecodeSliceWithInfo(
+				offset,
+				fieldValue,
+				depth,
+				fieldInfo,
+			)
+			if !ok {
+				offset, err = d.decodeValueSkipUnmarshaler(offset, fieldValue, depth)
+			}
 		case dispatchMaxSize:
 			offset, err = d.decodeValueMaxSize(
 				offset,
@@ -1855,10 +1855,53 @@ func (d *ReflectionDecoder) decodeStructWithFields(
 			offset, err = d.decodeValueSkipUnmarshaler(offset, fieldValue, depth)
 		}
 		if err != nil {
-			return 0, d.wrapErrorWithMapKey(err, string(key))
+			return 0, mmdberrors.PrependPath(err, string(key))
 		}
 	}
 	return offset, nil
+}
+
+func (d *ReflectionDecoder) resolveEmbeddedStructField(
+	offset uint,
+	result addressableValue,
+	fieldValue addressableValue,
+	fieldInfo *fieldInfo,
+	key []byte,
+) (addressableValue, uint, bool, error) {
+	// Defer uncommon embedded-pointer initialization until the field is
+	// actually needed. For maxsize fields, validate before that allocation.
+	fieldValue = fieldValue.fieldByIndexSlow(fieldInfo.index, false)
+	if !fieldValue.IsValid() {
+		if fieldInfo.dispatch == dispatchMaxSize {
+			err := (Cursor{
+				decoder: &d.DataDecoder,
+				offset:  offset,
+			}).CheckMaxSize(fieldInfo.maxSizeKinds, fieldInfo.maxSize)
+			if err != nil {
+				return addressableValue{}, 0, false, mmdberrors.PrependPath(err, string(key))
+			}
+		}
+		fieldValue = result.fieldByIndex(fieldInfo.index0, fieldInfo.index, true)
+	}
+	if !fieldValue.IsValid() {
+		// Field access failed, skip this field
+		var err error
+		offset, err = d.skipStructFieldValue(offset)
+		if err != nil {
+			return addressableValue{}, 0, false, err
+		}
+		return addressableValue{}, offset, true, nil
+	}
+	return fieldValue, offset, false, nil
+}
+
+func (d *ReflectionDecoder) skipStructFieldValue(offset uint) (uint, error) {
+	if d.structFieldValueIsInlineContainer(offset) {
+		return d.nextValueOffsetBudgetedSlow(offset, 1)
+	}
+	// Scalars consume work proportional to their inline encoding, and
+	// pointer tokens are skipped without expanding their targets.
+	return d.nextValueOffset(offset, 1)
 }
 
 func (d *ReflectionDecoder) skipStructFields(size, offset uint) (uint, error) {
@@ -1868,11 +1911,7 @@ func (d *ReflectionDecoder) skipStructFields(size, offset uint) (uint, error) {
 		if err != nil {
 			return 0, err
 		}
-		if d.structFieldValueIsInlineContainer(offset) {
-			offset, err = d.nextValueOffsetBudgetedSlow(offset, 1)
-		} else {
-			offset, err = d.nextValueOffset(offset, 1)
-		}
+		offset, err = d.skipStructFieldValue(offset)
 		if err != nil {
 			return 0, err
 		}
@@ -1917,8 +1956,7 @@ func (d *ReflectionDecoder) decodeValueMaxSize(
 		}
 		value, next, err := cursor.ReadStringMaxSize(maximum)
 		if err != nil {
-			var mismatch UnexpectedKindError
-			if errors.As(err, &mismatch) {
+			if _, ok := errors.AsType[UnexpectedKindError](err); ok {
 				return d.decodeValueSkipUnmarshaler(offset, result, depth)
 			}
 			return 0, err
@@ -1941,7 +1979,7 @@ func (d *ReflectionDecoder) decodeValueMaxSize(
 		return d.checkMaxSizeThenDecode(offset, result, depth, expected, maximum)
 	}
 	if expected.Contains(typeNum) && uint64(size) > maximum {
-		return 0, d.wrapError(mmdberrors.NewInvalidDatabaseError(
+		return 0, mmdberrors.WrapWithContext(mmdberrors.NewInvalidDatabaseError(
 			"%s size %d exceeds maxsize %d",
 			typeNum,
 			size,
@@ -2073,23 +2111,13 @@ func (d *ReflectionDecoder) tryDecodePointerStructWithFields(
 	if err := d.reserveActiveContainer(KindMap, size); err != nil {
 		return 0, true, err
 	}
-	newOffset, ok, err = d.decodePointerStructWithFields(
+	return d.decodePointerStructWithFields(
 		size,
 		dataOffset,
 		pointerEndOffset,
 		result,
 		decodeDepth,
 		fields,
-	)
-	return newOffset, ok, err
-}
-
-func checkNestedDepth(depth int) error {
-	if depth < maximumDataStructureDepth {
-		return nil
-	}
-	return mmdberrors.NewInvalidDatabaseError(
-		"exceeded maximum data structure depth; database is likely corrupt",
 	)
 }
 
@@ -2101,32 +2129,22 @@ func (d *ReflectionDecoder) decodePointerStructWithFields(
 	decodeDepth int,
 	fields *fieldsType,
 ) (newOffset uint, ok bool, err error) {
-	var allocated1, allocated2 reflect.Value
-	var allocatedMore []reflect.Value
-	allocatedCount := 0
+	var allocated allocatedPointers
 	for result.Kind() == reflect.Pointer {
 		if result.IsNil() {
 			result.Set(reflect.New(result.Type().Elem()))
-			switch allocatedCount {
-			case 0:
-				allocated1 = result.Value
-			case 1:
-				allocated2 = result.Value
-			default:
-				allocatedMore = append(allocatedMore, result.Value)
-			}
-			allocatedCount++
+			allocated.record(result.Value)
 		}
 		result = addressableValue{Value: result.Elem()}
 	}
 
 	if result.Kind() != reflect.Struct {
-		cleanupAllocatedPointers(allocatedCount, allocated1, allocated2, allocatedMore)
+		allocated.rollback()
 		return 0, false, nil
 	}
 	newOffset, err = d.decodeStructWithFields(size, dataOffset, result, decodeDepth, fields)
 	if err != nil {
-		cleanupAllocatedPointers(allocatedCount, allocated1, allocated2, allocatedMore)
+		allocated.rollback()
 		return 0, true, err
 	}
 	if pointerEndOffset != 0 {
@@ -2135,25 +2153,125 @@ func (d *ReflectionDecoder) decodePointerStructWithFields(
 	return newOffset, true, nil
 }
 
-func cleanupAllocatedPointers(
-	allocatedCount int,
-	allocated1, allocated2 reflect.Value,
-	allocatedMore []reflect.Value,
-) {
-	switch allocatedCount {
+// tryDecodeSliceWithInfo returns the input offset when ok is false so its
+// caller can retry the field with the general decoder.
+func (d *ReflectionDecoder) tryDecodeSliceWithInfo(
+	offset uint,
+	result addressableValue,
+	depth int,
+	info *fieldInfo,
+) (newOffset uint, ok bool, err error) {
+	if !fastPathDepthOK(depth, true) {
+		return offset, false, nil
+	}
+	if d.budgetRemaining == 0 {
+		bounded := newBudgetedDecoder(d)
+		return bounded.tryDecodeSliceWithInfo(offset, result, depth, info)
+	}
+	typeNum, size, dataOffset, err := d.decodeCtrlData(offset)
+	if err != nil {
+		return 0, true, err
+	}
+
+	var pointerEndOffset uint
+	decodeDepth := depth + 1
+	switch typeNum {
+	case KindSlice:
+		// Use the slice control record we already decoded.
+	case KindPointer:
+		var pointer uint
+		pointer, pointerEndOffset, err = d.decodePointer(size, dataOffset)
+		if err != nil {
+			return 0, true, err
+		}
+		typeNum, size, dataOffset, err = d.decodeCtrlData(pointer)
+		if err != nil {
+			return 0, true, err
+		}
+		if typeNum == KindPointer {
+			return 0, true, mmdberrors.NewInvalidDatabaseError(
+				"invalid pointer to pointer at offset %d",
+				pointer,
+			)
+		}
+		if typeNum != KindSlice {
+			return offset, false, nil
+		}
+		decodeDepth = depth + 2
+	default:
+		return offset, false, nil
+	}
+
+	if err := d.reserveAndValidateSlice(size, dataOffset, result, decodeDepth); err != nil {
+		return 0, true, err
+	}
+	dataOffset, err = d.decodeSliceElements(
+		size,
+		dataOffset,
+		result,
+		decodeDepth,
+		info.elemDispatch,
+		info.structFields,
+	)
+	if err != nil {
+		return 0, true, err
+	}
+	if pointerEndOffset != 0 {
+		return pointerEndOffset, true, nil
+	}
+	return dataOffset, true, nil
+}
+
+func checkNestedDepth(depth int) error {
+	if fastPathDepthOK(depth, true) {
+		return nil
+	}
+	return mmdberrors.NewInvalidDatabaseError(
+		"exceeded maximum data structure depth; database is likely corrupt",
+	)
+}
+
+func fastPathDepthOK(depth int, viaPointer bool) bool {
+	if viaPointer {
+		return depth < maximumDataStructureDepth
+	}
+	return depth <= maximumDataStructureDepth
+}
+
+type allocatedPointers struct {
+	first  reflect.Value
+	second reflect.Value
+	more   []reflect.Value
+	count  int
+}
+
+func (a *allocatedPointers) record(v reflect.Value) {
+	switch a.count {
+	case 0:
+		a.first = v
+	case 1:
+		a.second = v
+	default:
+		a.more = append(a.more, v)
+	}
+	a.count++
+}
+
+func (a *allocatedPointers) rollback() {
+	switch a.count {
 	case 0:
 		// no-op
 	case 1:
-		allocated1.SetZero()
+		a.first.SetZero()
 	case 2:
-		allocated2.SetZero()
-		allocated1.SetZero()
+		a.second.SetZero()
+		a.first.SetZero()
 	default:
-		for _, pointer := range slices.Backward(allocatedMore) {
+		for _, pointer := range slices.Backward(a.more) {
 			pointer.SetZero()
 		}
-		allocated2.SetZero()
-		allocated1.SetZero()
+		a.second.SetZero()
+		a.first.SetZero()
 	}
 }
 
@@ -2170,6 +2288,9 @@ const (
 	// decodeValueSkipUnmarshaler (which is sound: the field type cannot
 	// implement either custom interface by construction).
 	dispatchFast fieldDispatch = iota
+	// dispatchString decodes strings, including database pointers, without
+	// repeating destination-type dispatch. Custom unmarshalers take precedence.
+	dispatchString
 	// dispatchUnmarshaler: field's unwrapped type is an interface, or its pointer
 	// type implements CursorUnmarshaler or Unmarshaler through methods declared
 	// on either a value or pointer receiver. Goes through decodeValue, which
@@ -2181,6 +2302,9 @@ const (
 	// dispatchPointerStruct: field is a pointer to a nested struct whose
 	// field set is precomputed and whose pointer chain may need allocation.
 	dispatchPointerStruct
+	// dispatchSlice: field is a non-[]byte slice whose element dispatch and
+	// optional struct fields are precomputed.
+	dispatchSlice
 	// dispatchMaxSize checks a field's schema limit before invoking the general
 	// decoder. It is kept out of every unconstrained dispatch path so maxsize
 	// support adds no per-field branch to existing schemas.
@@ -2192,21 +2316,57 @@ const (
 )
 
 type fieldInfo struct {
-	fieldType    reflect.Type
 	structFields *fieldsType
 	name         string
 	index        []int
+	nameFirst    uint64
+	nameLast     uint64
+	nameMid      uint64
 	index0       int
 	depth        int
 	maxSize      uint64
 	maxSizeKinds KindSet
 	dispatch     fieldDispatch
+	elemDispatch fieldDispatch
+	nameLen      int8
 	hasTag       bool
 	// maxSizeCustom caches whether maxsize must precede custom unmarshaler
 	// dispatch. Computing this from reflect.Type consults a sync.Map, so doing
 	// it while decoding every tagged field would turn a schema property into a
 	// recurring runtime cost.
 	maxSizeCustom bool
+}
+
+func (f *fieldInfo) initKeyMatcher() {
+	b := []byte(f.name)
+	n := len(b)
+	switch {
+	case n >= 8 && n <= 24:
+		f.nameLen = int8(n)
+		f.nameFirst = binary.LittleEndian.Uint64(b)
+		f.nameLast = binary.LittleEndian.Uint64(b[n-8:])
+		f.nameMid = binary.LittleEndian.Uint64(b[n>>1-4:])
+	case n >= 4 && n < 8:
+		f.nameLen = int8(n)
+		f.nameFirst = uint64(binary.LittleEndian.Uint32(b))
+		f.nameLast = uint64(binary.LittleEndian.Uint32(b[n-4:]))
+	default:
+		f.nameLen = 0
+	}
+}
+
+func (f *fieldInfo) matchesKey(key []byte) bool {
+	n := len(key)
+	if n < 4 || n != int(f.nameLen) {
+		return string(key) == f.name
+	}
+	if n >= 8 {
+		return binary.LittleEndian.Uint64(key) == f.nameFirst &&
+			binary.LittleEndian.Uint64(key[n-8:]) == f.nameLast &&
+			binary.LittleEndian.Uint64(key[n>>1-4:]) == f.nameMid
+	}
+	return binary.LittleEndian.Uint32(key) == uint32(f.nameFirst) &&
+		binary.LittleEndian.Uint32(key[n-4:]) == uint32(f.nameLast)
 }
 
 const fieldOffsetCacheSlots = 64
@@ -2219,6 +2379,7 @@ type fieldsType struct {
 	// callers must compare the complete key with the cached field's name.
 	offsetFields      [fieldOffsetCacheSlots]atomic.Pointer[fieldInfo]
 	fingerprintFields []fingerprintField
+	customUnmarshaler bool
 }
 
 type fingerprintField struct {
@@ -2228,7 +2389,7 @@ type fingerprintField struct {
 
 func (fs *fieldsType) fieldForKey(key []byte) (*fieldInfo, bool) {
 	field, ok := fs.fieldForFingerprint(fieldKeyFingerprint(key))
-	if ok && (field == nil || field.name != string(key)) {
+	if ok && (field == nil || !field.matchesKey(key)) {
 		field, ok = fs.namedFields[string(key)]
 	}
 	return field, ok
@@ -2297,27 +2458,12 @@ type queueEntry struct {
 	depth int   // Embedding depth
 }
 
-// validateTag performs basic validation of maxminddb struct tags.
-func validateTag(field reflect.StructField, tag string) error {
-	if tag == "" || tag == "-" {
-		return nil
-	}
-
-	_, err := maxminddbtag.Parse(tag)
+func parseFieldTag(field reflect.StructField, tag string) (maxminddbtag.Options, error) {
+	options, err := maxminddbtag.Parse(tag)
 	if err != nil {
-		if !utf8.ValidString(tag) {
-			return invalidMaxMindDBTagError(field.Name)
-		}
-		return fmt.Errorf("invalid maxminddb struct tag on field %q: %w", field.Name, err)
+		return options, fmt.Errorf("invalid maxminddb struct tag on field %q: %w", field.Name, err)
 	}
-	return nil
-}
-
-func invalidMaxMindDBTagError(fieldName string) error {
-	return fmt.Errorf(
-		"invalid maxminddb struct tag on field %q: must be valid UTF-8",
-		fieldName,
-	)
+	return options, nil
 }
 
 // getEmbeddedStructType returns the struct type for embedded fields.
@@ -2356,8 +2502,14 @@ func handleEmbeddedField(
 	return !hasTag
 }
 
+type sliceElemInfo struct {
+	structFields *fieldsType
+	dispatch     fieldDispatch
+}
+
 var (
 	fieldsMap        sync.Map
+	sliceElemMap     sync.Map
 	unmarshalerCache sync.Map
 )
 
@@ -2452,17 +2604,10 @@ func makeStructFieldsWithStack(
 				validationErr = validateRawMaxMindDBTagValue(field, string(field.Tag))
 			}
 			if tag, ok := field.Tag.Lookup("maxminddb"); ok {
-				if validationErr == nil {
-					validationErr = validateTag(field, tag)
-				}
 				var err error
-				tagOptions, err = maxminddbtag.Parse(tag)
+				tagOptions, err = parseFieldTag(field, tag)
 				if validationErr == nil && err != nil {
-					validationErr = fmt.Errorf(
-						"invalid maxminddb struct tag on field %q: %w",
-						field.Name,
-						err,
-					)
+					validationErr = err
 				}
 
 				if tagOptions.Ignored {
@@ -2498,6 +2643,7 @@ func makeStructFieldsWithStack(
 			fieldType := field.Type
 			unwrappedFieldType := unwrapPtrType(fieldType)
 			var dispatch fieldDispatch
+			var elemDispatch fieldDispatch
 			var structFields *fieldsType
 			maxSizeCustom := mayImplementUnmarshaler(unwrappedFieldType)
 			maxSizeKinds, maxSizeSupported := maxSizeKindsForField(
@@ -2507,32 +2653,25 @@ func makeStructFieldsWithStack(
 			switch {
 			case tagOptions.HasMaxSize && maxSizeSupported:
 				dispatch = dispatchMaxSize
-			case maxSizeCustom ||
-				unwrappedFieldType.Kind() == reflect.Interface:
-				dispatch = dispatchUnmarshaler
-			case isFastDecodeType(fieldType):
-				dispatch = dispatchFast
+			case !maxSizeCustom && fieldType.Kind() == reflect.Slice && fieldType != sliceType:
+				dispatch = dispatchSlice
+				elemDispatch, structFields = classifyValueType(fieldType.Elem(), stack)
 			default:
-				dispatch = dispatchPlain
-				if unwrappedFieldType.Kind() == reflect.Struct &&
-					unwrappedFieldType != bigIntType &&
-					!stack[unwrappedFieldType] {
-					structFields = cachedFieldsForTypeWithStack(unwrappedFieldType, stack)
-					if fieldType.Kind() == reflect.Pointer {
-						dispatch = dispatchPointerStruct
-					} else {
-						dispatch = dispatchStruct
-					}
-				}
+				dispatch, structFields = classifyValueTypeWithUnwrapped(
+					fieldType,
+					unwrappedFieldType,
+					maxSizeCustom,
+					stack,
+				)
 			}
 			allFields = append(allFields, fieldInfo{
 				index:         fieldIndex, // Will be reindexed later for optimization
 				name:          fieldName,
 				hasTag:        hasTag,
 				depth:         entry.depth,
-				fieldType:     fieldType,
 				structFields:  structFields,
 				dispatch:      dispatch,
+				elemDispatch:  elemDispatch,
 				maxSize:       tagOptions.MaxSize,
 				maxSizeKinds:  maxSizeKinds,
 				maxSizeCustom: maxSizeCustom,
@@ -2600,12 +2739,65 @@ func makeStructFieldsWithStack(
 		namedFields:       namedFields,
 		fingerprintFields: makeFingerprintFields(namedFields),
 		validationErr:     validationErr,
+		customUnmarshaler: mayImplementUnmarshaler(rootType),
 	}
 
 	// Reindex all fields for optimized access
 	fields.reindex()
 
 	return fields
+}
+
+func cachedSliceElemInfo(elemType reflect.Type) sliceElemInfo {
+	if info, ok := sliceElemMap.Load(elemType); ok {
+		return info.(sliceElemInfo)
+	}
+	dispatch, structFields := classifyValueType(elemType, nil)
+	info := sliceElemInfo{
+		structFields: structFields,
+		dispatch:     dispatch,
+	}
+	actual, _ := sliceElemMap.LoadOrStore(elemType, info)
+	return actual.(sliceElemInfo)
+}
+
+func classifyValueType(
+	t reflect.Type,
+	stack map[reflect.Type]bool,
+) (fieldDispatch, *fieldsType) {
+	unwrapped := unwrapPtrType(t)
+	return classifyValueTypeWithUnwrapped(
+		t,
+		unwrapped,
+		mayImplementUnmarshaler(unwrapped),
+		stack,
+	)
+}
+
+func classifyValueTypeWithUnwrapped(
+	t reflect.Type,
+	unwrapped reflect.Type,
+	mayUnmarshal bool,
+	stack map[reflect.Type]bool,
+) (fieldDispatch, *fieldsType) {
+	switch {
+	case mayUnmarshal || unwrapped.Kind() == reflect.Interface:
+		return dispatchUnmarshaler, nil
+	case t.Kind() == reflect.String:
+		return dispatchString, nil
+	case isFastDecodeType(t):
+		return dispatchFast, nil
+	case unwrapped.Kind() == reflect.Struct &&
+		unwrapped != bigIntType &&
+		!stack[unwrapped]:
+		structFields := cachedFieldsForTypeWithStack(unwrapped, stack)
+		if t.Kind() == reflect.Pointer {
+			return dispatchPointerStruct, structFields
+		}
+		return dispatchStruct, structFields
+	default:
+		return dispatchPlain, nil
+	}
 }
 
 func validateRawMaxMindDBTagValue(field reflect.StructField, rawTag string) error {
@@ -2623,7 +2815,10 @@ func validateRawMaxMindDBTagValue(field reflect.StructField, rawTag string) erro
 	}
 
 	if !utf8.ValidString(rawTag[start : start+end]) {
-		return invalidMaxMindDBTagError(field.Name)
+		return fmt.Errorf(
+			"invalid maxminddb struct tag on field %q: must be valid UTF-8",
+			field.Name,
+		)
 	}
 
 	return nil
@@ -2633,6 +2828,7 @@ func validateRawMaxMindDBTagValue(field reflect.StructField, rawTag string) erro
 // This follows the json/v2 pattern of splitting the first index from the remainder.
 func (fs *fieldsType) reindex() {
 	for _, field := range fs.namedFields {
+		field.initKeyMatcher()
 		if len(field.index) > 0 {
 			field.index0 = field.index[0]
 			field.index = field.index[1:]
@@ -2643,25 +2839,12 @@ func (fs *fieldsType) reindex() {
 	}
 }
 
-// addressableValue wraps a reflect.Value to optimize field access and
-// embedded pointer handling. Based on encoding/json/v2 patterns.
+// addressableValue wraps a reflect.Value that decoding can set, to optimize
+// field access and embedded pointer handling. The value is addressable, with
+// 2 exceptions: a map, and a pointer that decodeValueImpl loads from an
+// interface.
 type addressableValue struct {
 	reflect.Value
-
-	forcedAddr bool
-}
-
-// makeAddressable converts a reflect.Value to addressableValue, short-circuiting
-// the reflect.New allocation when the value is already addressable. Non-addressable
-// values are boxed via reflect.New so a pointer can be taken for downstream code
-// that requires it.
-func makeAddressable(v reflect.Value) addressableValue {
-	if v.CanAddr() {
-		return addressableValue{Value: v}
-	}
-	addressable := reflect.New(v.Type()).Elem()
-	addressable.Set(v)
-	return addressableValue{Value: addressable, forcedAddr: true}
 }
 
 // isFastDecodeType determines if a field type can use optimized decode paths.
@@ -2786,19 +2969,27 @@ func (av addressableValue) fieldByIndex(
 	mayAlloc bool,
 ) addressableValue {
 	// First field access (optimized with no bounds check)
-	av = addressableValue{av.Field(index0), av.forcedAddr}
+	av = addressableValue{Value: av.Field(index0)}
 
 	// Handle remaining indices if any
 	if len(remainingIndex) > 0 {
-		for _, i := range remainingIndex {
-			av = av.indirect(mayAlloc)
-			if !av.IsValid() {
-				return av
-			}
-			av = addressableValue{av.Field(i), av.forcedAddr}
-		}
+		return av.fieldByIndexSlow(remainingIndex, mayAlloc)
 	}
 
+	return av
+}
+
+func (av addressableValue) fieldByIndexSlow(
+	remainingIndex []int,
+	mayAlloc bool,
+) addressableValue {
+	for _, i := range remainingIndex {
+		av = av.indirect(mayAlloc)
+		if !av.IsValid() {
+			return av
+		}
+		av = addressableValue{Value: av.Field(i)}
+	}
 	return av
 }
 
@@ -2816,6 +3007,29 @@ func (av addressableValue) indirect(mayAlloc bool) addressableValue {
 	return av
 }
 
+// tryFastDecodeString uses the key decoder to validate either an inline string
+// or one database pointer to a string. Failures fall back to value decoding so
+// type errors describe a value, not a map key. Callers must have an active budget.
+// Keep this in sync with dispatchString in decodeStructWithFields.
+func (d *ReflectionDecoder) tryFastDecodeString(
+	offset uint,
+	result addressableValue,
+	depth int,
+) (uint, bool) {
+	// Leave the depth boundary to the general decoder. Following a database
+	// pointer adds one level, even though its target is a scalar.
+	if !fastPathDepthOK(depth, true) {
+		return 0, false
+	}
+	value, cacheOffset, nextOffset, err := d.decodeKeyAt(offset)
+	if err != nil || uint(len(value)) > uint(d.payloadRemaining) {
+		return 0, false
+	}
+	d.payloadRemaining -= uint32(len(value))
+	result.SetString(d.decodeStringBytes(cacheOffset, value))
+	return nextOffset, true
+}
+
 // tryFastDecodeTyped returns (newOffset, true) on success and (0, false)
 // on any failure: a malformed buffer, a DB-type/Go-kind mismatch, or an
 // inner decode error. Callers surface failures by re-decoding from the same
@@ -2823,158 +3037,369 @@ func (av addressableValue) indirect(mayAlloc bool) addressableValue {
 // propagates it with proper context. The fast path itself never logs or wraps.
 // String and []byte callers must have an active operation budget; standalone
 // payload entry points use their unbudgeted fast paths instead.
+// Keep the scalar cases in sync with tryFastDecodePointer.
 //
-//nolint:gocyclo // fairly readable and this is optimized code.
+//nolint:gocyclo // Separate scalar and pointer dispatch keeps scalar decoding fast.
 func (d *ReflectionDecoder) tryFastDecodeTyped(
 	offset uint,
 	result addressableValue,
-	expectedType reflect.Type,
+	depth int,
 ) (uint, bool) {
+	if !fastPathDepthOK(depth, false) {
+		return 0, false
+	}
 	typeNum, size, newOffset, err := d.decodeCtrlData(offset)
 	if err != nil {
 		return 0, false
 	}
 
-	// Use pre-computed type information for faster matching
-	switch expectedType.Kind() {
+	var pointerEndOffset uint
+	if typeNum == KindPointer {
+		if !fastPathDepthOK(depth, true) {
+			return 0, false
+		}
+		var pointer uint
+		pointer, pointerEndOffset, err = d.decodePointer(size, newOffset)
+		if err != nil {
+			return 0, false
+		}
+		typeNum, size, newOffset, err = d.decodeCtrlData(pointer)
+		if err != nil || typeNum == KindPointer {
+			return 0, false
+		}
+	}
+
+	var finalOffset uint
+	switch result.Kind() {
 	case reflect.Slice:
-		if expectedType == sliceType && typeNum == KindBytes {
-			if size > uint(d.payloadRemaining) {
-				return 0, false
-			}
-			value, finalOffset, err := d.decodeBytes(size, newOffset)
-			if err != nil {
-				return 0, false
-			}
-			d.payloadRemaining -= uint32(size)
-			result.SetBytes(value)
-			return finalOffset, true
+		if result.Type() != sliceType || typeNum != KindBytes || size > uint(d.payloadRemaining) {
+			return 0, false
 		}
+		var value []byte
+		value, finalOffset, err = d.decodeBytes(size, newOffset)
+		if err != nil {
+			return 0, false
+		}
+		d.payloadRemaining -= uint32(size)
+		result.SetBytes(value)
 	case reflect.String:
-		if typeNum == KindString {
-			if size > uint(d.payloadRemaining) {
-				return 0, false
-			}
-			value, finalOffset, err := d.decodeString(size, newOffset)
-			if err != nil {
-				return 0, false
-			}
-			d.payloadRemaining -= uint32(size)
-			result.SetString(value)
-			return finalOffset, true
+		if typeNum != KindString || size > uint(d.payloadRemaining) {
+			return 0, false
 		}
+		var value string
+		value, finalOffset, err = d.decodeString(size, newOffset)
+		if err != nil {
+			return 0, false
+		}
+		d.payloadRemaining -= uint32(size)
+		result.SetString(value)
 	case reflect.Uint:
+		var value uint64
 		switch typeNum {
 		case KindUint16:
-			value, finalOffset, err := d.decodeUint16(size, newOffset)
+			var v uint16
+			v, finalOffset, err = d.decodeUint16(size, newOffset)
 			if err != nil {
 				return 0, false
 			}
-			result.SetUint(uint64(value))
-			return finalOffset, true
+			value = uint64(v)
 		case KindUint32:
-			value, finalOffset, err := d.decodeUint32(size, newOffset)
+			var v uint32
+			v, finalOffset, err = d.decodeUint32(size, newOffset)
 			if err != nil {
 				return 0, false
 			}
-			result.SetUint(uint64(value))
-			return finalOffset, true
+			value = uint64(v)
 		case KindUint64:
-			value, finalOffset, err := d.decodeUint64(size, newOffset)
+			value, finalOffset, err = d.decodeUint64(size, newOffset)
 			if err != nil || uint64(uint(value)) != value {
 				return 0, false
 			}
-			result.SetUint(value)
-			return finalOffset, true
+		default:
+			return 0, false
 		}
+		result.SetUint(value)
 	case reflect.Uint32:
-		if typeNum == KindUint32 {
-			value, finalOffset, err := d.decodeUint32(size, newOffset)
-			if err != nil {
-				return 0, false
-			}
-			result.SetUint(uint64(value))
-			return finalOffset, true
+		if typeNum != KindUint32 {
+			return 0, false
 		}
+		var value uint32
+		value, finalOffset, err = d.decodeUint32(size, newOffset)
+		if err != nil {
+			return 0, false
+		}
+		result.SetUint(uint64(value))
 	case reflect.Uint16:
-		if typeNum == KindUint16 {
-			value, finalOffset, err := d.decodeUint16(size, newOffset)
-			if err != nil {
-				return 0, false
-			}
-			result.SetUint(uint64(value))
-			return finalOffset, true
+		if typeNum != KindUint16 {
+			return 0, false
 		}
+		var value uint16
+		value, finalOffset, err = d.decodeUint16(size, newOffset)
+		if err != nil {
+			return 0, false
+		}
+		result.SetUint(uint64(value))
 	case reflect.Uint64:
-		if typeNum == KindUint64 {
-			value, finalOffset, err := d.decodeUint64(size, newOffset)
-			if err != nil {
-				return 0, false
-			}
-			result.SetUint(value)
-			return finalOffset, true
+		if typeNum != KindUint64 {
+			return 0, false
 		}
+		var value uint64
+		value, finalOffset, err = d.decodeUint64(size, newOffset)
+		if err != nil {
+			return 0, false
+		}
+		result.SetUint(value)
 	case reflect.Bool:
-		if typeNum == KindBool {
-			value, finalOffset, err := d.decodeBool(size, newOffset)
-			if err != nil {
-				return 0, false
-			}
-			result.SetBool(value)
-			return finalOffset, true
+		if typeNum != KindBool {
+			return 0, false
 		}
+		var value bool
+		value, finalOffset, err = d.decodeBool(size, newOffset)
+		if err != nil {
+			return 0, false
+		}
+		result.SetBool(value)
 	case reflect.Int32:
-		if typeNum == KindInt32 {
-			value, finalOffset, err := d.decodeInt32(size, newOffset)
-			if err != nil {
-				return 0, false
-			}
-			result.SetInt(int64(value))
-			return finalOffset, true
+		if typeNum != KindInt32 {
+			return 0, false
 		}
+		var value int32
+		value, finalOffset, err = d.decodeInt32(size, newOffset)
+		if err != nil {
+			return 0, false
+		}
+		result.SetInt(int64(value))
 	case reflect.Float32:
-		if typeNum == KindFloat32 {
-			value, finalOffset, err := d.decodeFloat32(size, newOffset)
-			if err != nil {
-				return 0, false
-			}
-			result.SetFloat(float64(value))
-			return finalOffset, true
+		if typeNum != KindFloat32 {
+			return 0, false
 		}
+		var value float32
+		value, finalOffset, err = d.decodeFloat32(size, newOffset)
+		if err != nil {
+			return 0, false
+		}
+		result.SetFloat(float64(value))
 	case reflect.Float64:
-		if typeNum == KindFloat64 {
-			value, finalOffset, err := d.decodeFloat64(size, newOffset)
-			if err != nil {
-				return 0, false
-			}
-			result.SetFloat(value)
-			return finalOffset, true
+		if typeNum != KindFloat64 {
+			return 0, false
 		}
+		var value float64
+		value, finalOffset, err = d.decodeFloat64(size, newOffset)
+		if err != nil {
+			return 0, false
+		}
+		result.SetFloat(value)
 	case reflect.Pointer:
-		// Handle pointers to fast scalar types without leaving the typed path.
-		if result.IsNil() {
-			elem := reflect.New(expectedType.Elem()).Elem()
-			finalOffset, ok := d.tryFastDecodeTyped(
-				offset,
-				addressableValue{Value: elem},
-				expectedType.Elem(),
-			)
-			if !ok {
-				return 0, false
-			}
-			result.Set(elem.Addr())
-			return finalOffset, true
-		}
-		return d.tryFastDecodeTyped(
-			offset,
-			addressableValue{Value: result.Elem()},
-			expectedType.Elem(),
-		)
+		return d.tryFastDecodePointer(typeNum, size, newOffset, pointerEndOffset, result)
 	default:
-		// Type not supported for fast path
+		return 0, false
 	}
 
-	return 0, false
+	if pointerEndOffset != 0 {
+		return pointerEndOffset, true
+	}
+	return finalOffset, true
+}
+
+// Keep the scalar cases in sync with tryFastDecodeTyped.
+//
+//nolint:gocyclo,maintidx // Flat type dispatch for pointer-wrapped scalar fields.
+func (d *ReflectionDecoder) tryFastDecodePointer(
+	typeNum Kind,
+	size uint,
+	newOffset uint,
+	pointerEndOffset uint,
+	result addressableValue,
+) (uint, bool) {
+	for result.Kind() == reflect.Pointer && !result.IsNil() {
+		result = addressableValue{Value: result.Elem()}
+	}
+	kind := result.Kind()
+	isNilPtr := kind == reflect.Pointer
+	var elemType reflect.Type
+	if isNilPtr {
+		elemType = unwrapPtrType(result.Type())
+		kind = elemType.Kind()
+	}
+
+	var (
+		finalOffset uint
+		err         error
+	)
+	switch kind {
+	case reflect.Slice:
+		if isNilPtr {
+			if elemType != sliceType {
+				return 0, false
+			}
+		} else if result.Type() != sliceType {
+			return 0, false
+		}
+		if typeNum != KindBytes || size > uint(d.payloadRemaining) {
+			return 0, false
+		}
+		var value []byte
+		value, finalOffset, err = d.decodeBytes(size, newOffset)
+		if err != nil {
+			return 0, false
+		}
+		d.payloadRemaining -= uint32(size)
+		if isNilPtr {
+			result = derefAllocPointers(result)
+		}
+		result.SetBytes(value)
+	case reflect.String:
+		if typeNum != KindString || size > uint(d.payloadRemaining) {
+			return 0, false
+		}
+		var value string
+		value, finalOffset, err = d.decodeString(size, newOffset)
+		if err != nil {
+			return 0, false
+		}
+		d.payloadRemaining -= uint32(size)
+		if isNilPtr {
+			result = derefAllocPointers(result)
+		}
+		result.SetString(value)
+	case reflect.Uint:
+		var value uint64
+		switch typeNum {
+		case KindUint16:
+			var v uint16
+			v, finalOffset, err = d.decodeUint16(size, newOffset)
+			if err != nil {
+				return 0, false
+			}
+			value = uint64(v)
+		case KindUint32:
+			var v uint32
+			v, finalOffset, err = d.decodeUint32(size, newOffset)
+			if err != nil {
+				return 0, false
+			}
+			value = uint64(v)
+		case KindUint64:
+			value, finalOffset, err = d.decodeUint64(size, newOffset)
+			if err != nil || uint64(uint(value)) != value {
+				return 0, false
+			}
+		default:
+			return 0, false
+		}
+		if isNilPtr {
+			result = derefAllocPointers(result)
+		}
+		result.SetUint(value)
+	case reflect.Uint32:
+		if typeNum != KindUint32 {
+			return 0, false
+		}
+		var value uint32
+		value, finalOffset, err = d.decodeUint32(size, newOffset)
+		if err != nil {
+			return 0, false
+		}
+		if isNilPtr {
+			result = derefAllocPointers(result)
+		}
+		result.SetUint(uint64(value))
+	case reflect.Uint16:
+		if typeNum != KindUint16 {
+			return 0, false
+		}
+		var value uint16
+		value, finalOffset, err = d.decodeUint16(size, newOffset)
+		if err != nil {
+			return 0, false
+		}
+		if isNilPtr {
+			result = derefAllocPointers(result)
+		}
+		result.SetUint(uint64(value))
+	case reflect.Uint64:
+		if typeNum != KindUint64 {
+			return 0, false
+		}
+		var value uint64
+		value, finalOffset, err = d.decodeUint64(size, newOffset)
+		if err != nil {
+			return 0, false
+		}
+		if isNilPtr {
+			result = derefAllocPointers(result)
+		}
+		result.SetUint(value)
+	case reflect.Bool:
+		if typeNum != KindBool {
+			return 0, false
+		}
+		var value bool
+		value, finalOffset, err = d.decodeBool(size, newOffset)
+		if err != nil {
+			return 0, false
+		}
+		if isNilPtr {
+			result = derefAllocPointers(result)
+		}
+		result.SetBool(value)
+	case reflect.Int32:
+		if typeNum != KindInt32 {
+			return 0, false
+		}
+		var value int32
+		value, finalOffset, err = d.decodeInt32(size, newOffset)
+		if err != nil {
+			return 0, false
+		}
+		if isNilPtr {
+			result = derefAllocPointers(result)
+		}
+		result.SetInt(int64(value))
+	case reflect.Float32:
+		if typeNum != KindFloat32 {
+			return 0, false
+		}
+		var value float32
+		value, finalOffset, err = d.decodeFloat32(size, newOffset)
+		if err != nil {
+			return 0, false
+		}
+		if isNilPtr {
+			result = derefAllocPointers(result)
+		}
+		result.SetFloat(float64(value))
+	case reflect.Float64:
+		if typeNum != KindFloat64 {
+			return 0, false
+		}
+		var value float64
+		value, finalOffset, err = d.decodeFloat64(size, newOffset)
+		if err != nil {
+			return 0, false
+		}
+		if isNilPtr {
+			result = derefAllocPointers(result)
+		}
+		result.SetFloat(value)
+	default:
+		return 0, false
+	}
+
+	if pointerEndOffset != 0 {
+		return pointerEndOffset, true
+	}
+	return finalOffset, true
+}
+
+func derefAllocPointers(result addressableValue) addressableValue {
+	for result.Kind() == reflect.Pointer {
+		if result.IsNil() {
+			result.Set(reflect.New(result.Type().Elem()))
+		}
+		result = addressableValue{Value: result.Elem()}
+	}
+	return result
 }
 
 func (d *ReflectionDecoder) tryFastDecodeUnbudgetedString(

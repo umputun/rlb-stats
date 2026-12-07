@@ -2,9 +2,11 @@ package rest
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"os"
 	"runtime/debug"
+	"slices"
 	"strings"
 
 	"github.com/go-pkgz/rest/logger"
@@ -13,8 +15,8 @@ import (
 
 // Wrap converts a list of middlewares to nested calls (in reverse order)
 func Wrap(handler http.Handler, mws ...func(http.Handler) http.Handler) http.Handler {
-	for i := len(mws) - 1; i >= 0; i-- {
-		handler = mws[i](handler)
+	for _, mw := range slices.Backward(mws) {
+		handler = mw(handler)
 	}
 	return handler
 }
@@ -95,15 +97,18 @@ func Health(path string, checkers ...func(ctx context.Context) (name string, err
 }
 
 // Recoverer is a middleware that recovers from panics, logs the panic and returns a HTTP 500 status if possible.
+// http.ErrAbortHandler is passed through untouched, as net/http relies on it reaching the server to abort
+// the response and close the connection.
 func Recoverer(l logger.Backend) func(http.Handler) http.Handler {
 	return func(h http.Handler) http.Handler {
 		fn := func(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if rvr := recover(); rvr != nil {
-					l.Logf("request panic for %s from %s, %v", r.URL.String(), r.RemoteAddr, rvr)
-					if rvr != http.ErrAbortHandler {
-						l.Logf(string(debug.Stack()))
+					if rvr == http.ErrAbortHandler {
+						panic(rvr)
 					}
+					l.Logf("request panic for %s from %s, %v", r.URL.String(), r.RemoteAddr, rvr)
+					l.Logf(string(debug.Stack()))
 					http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 				}
 			}()
@@ -113,18 +118,19 @@ func Recoverer(l logger.Backend) func(http.Handler) http.Handler {
 	}
 }
 
-// Headers middleware adds headers to request
+// Headers middleware adds headers to request. Each entry is "key:value", split on the first colon,
+// so the value may contain colons; an entry without a colon is skipped.
 func Headers(headers ...string) func(http.Handler) http.Handler {
 
 	return func(h http.Handler) http.Handler {
 
 		fn := func(w http.ResponseWriter, r *http.Request) {
 			for _, h := range headers {
-				elems := strings.Split(h, ":")
-				if len(elems) != 2 {
+				key, value, ok := strings.Cut(h, ":")
+				if !ok {
 					continue
 				}
-				r.Header.Set(strings.TrimSpace(elems[0]), strings.TrimSpace(elems[1]))
+				r.Header.Set(strings.TrimSpace(key), strings.TrimSpace(value))
 			}
 			h.ServeHTTP(w, r)
 		}
@@ -170,6 +176,40 @@ func RealIP(h http.Handler) http.Handler {
 	}
 
 	return http.HandlerFunc(fn)
+}
+
+// ipForwardingHeaders are the request headers realip.Get reads the client IP from
+var ipForwardingHeaders = []string{"X-Real-IP", "X-Forwarded-For", "CF-Connecting-IP"}
+
+// RealIPWithTrustedProxies is a middleware that sets a http.Request's RemoteAddr to the client IP, which it
+// takes from X-Forwarded-For only when the direct peer is one of the trusted proxies, see realip.GetTrusted;
+// realip.PreferXRealIP makes it read X-Real-IP first. Any other peer is known by its own address, without the
+// port. A RemoteAddr that holds no IP, such as a Unix-socket peer, is left as it is and the client address is
+// lost, so the middleware does not fit a Unix-socket listener. With no trusted proxies every request keeps its
+// peer's address. Build the list with realip.ParseTrustedProxies, and keep only proxies in it: any host in a
+// trusted range can set the client address. A trusted proxy has to append to X-Forwarded-For unless
+// realip.PreferXRealIP fits, see realip.GetTrusted.
+//
+// The forwarding headers, X-Real-IP, X-Forwarded-For and CF-Connecting-IP, are removed from every request,
+// so realip.Get, the request logger and OnlyFrom further down the chain see the same address, and a header
+// a client sent cannot change it there. Mount it ahead of (outside) the request logger: the headers go from
+// the map that request copies above it share, while RemoteAddr changes only on the request it is given, so a
+// logger above it logs the proxy's address when a middleware in between copies the request, as Trace does.
+// An httputil.ReverseProxy below it forwards no client address unless its Rewrite sets X-Forwarded-For from
+// the RemoteAddr this middleware wrote, after any SetXForwarded.
+func RealIPWithTrustedProxies(trustedProxies []*net.IPNet, opts ...realip.TrustedOption) func(http.Handler) http.Handler {
+	return func(h http.Handler) http.Handler {
+		fn := func(w http.ResponseWriter, r *http.Request) {
+			if rip, err := realip.GetTrusted(r, trustedProxies, opts...); err == nil {
+				r.RemoteAddr = rip
+			}
+			for _, name := range ipForwardingHeaders {
+				r.Header.Del(name)
+			}
+			h.ServeHTTP(w, r)
+		}
+		return http.HandlerFunc(fn)
+	}
 }
 
 // Reject is a middleware that conditionally rejects requests with a given status code and message.

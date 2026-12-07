@@ -230,7 +230,7 @@ func TestTailerSeeksToEndByDefault(t *testing.T) {
 	// nothing should be emitted from the pre-existing content; a short wait proves it
 	select {
 	case line := <-lines:
-		t.Fatalf("tailer emitted pre-existing line %q but should seek to EOF", line)
+		t.Fatalf("tailer emitted pre-existing line %q but should seek to EOF", line.Text)
 	case <-time.After(150 * time.Millisecond):
 	}
 
@@ -323,7 +323,7 @@ func TestTailerSurvivesMissingFileAtStartup(t *testing.T) {
 	// no file yet: nothing emitted
 	select {
 	case line := <-lines:
-		t.Fatalf("tailer emitted %q before the file existed", line)
+		t.Fatalf("tailer emitted %q before the file existed", line.Text)
 	case <-time.After(80 * time.Millisecond):
 	}
 
