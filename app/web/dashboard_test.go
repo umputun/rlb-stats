@@ -62,7 +62,7 @@ func TestComputeSummary(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, _ := computeSummary(tc.candles)
+			got, _ := computeSummary(tc.candles, store.AllNode)
 			assert.Equal(t, tc.want, got)
 		})
 	}
@@ -74,7 +74,7 @@ func TestComputeSummaryBytes(t *testing.T) {
 		{Nodes: map[string]store.Info{"all": {Volume: 3, Bytes: 2500}}},
 		{Nodes: map[string]store.Info{"node1": {Volume: 10, Bytes: 999}}}, // ignored, not AllNode
 	}
-	count, bytesSum := computeSummary(candles)
+	count, bytesSum := computeSummary(candles, store.AllNode)
 	assert.Equal(t, 5, count)
 	assert.Equal(t, int64(4000), bytesSum)
 }
@@ -394,7 +394,7 @@ func TestComputeHeatmap(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			cells := computeHeatmap(tc.candles)
+			cells := computeHeatmap(tc.candles, store.AllNode)
 			tc.checks(t, cells)
 		})
 	}
@@ -508,7 +508,7 @@ func TestBuildChartData(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			result := buildChartData(context.Background(), tc.candles, tc.aggDuration)
+			result := buildChartData(context.Background(), tc.candles, tc.aggDuration, store.AllNode)
 			tc.checks(t, string(result))
 		})
 	}

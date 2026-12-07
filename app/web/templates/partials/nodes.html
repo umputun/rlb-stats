@@ -1,7 +1,7 @@
 {{define "nodes"}}
+{{if .Nodes}}
 <section>
     <h2>Nodes</h2>
-    {{if .Nodes}}
     <table>
         <thead>
             <tr>
@@ -22,8 +22,6 @@
             {{end}}
         </tbody>
     </table>
-    {{else}}
-    <p>No node data available.</p>
-    {{end}}
 </section>
+{{end}}
 {{end}}

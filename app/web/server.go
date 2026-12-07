@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -247,6 +248,16 @@ func (s *Server) buildDashboardData(r *http.Request) (*DashboardData, error) {
 		return nil, &badRequestError{msg: fmt.Sprintf("invalid period %q", period)}
 	}
 
+	// node narrows summaries, chart and heatmap to one node; empty means all of them
+	node := r.URL.Query().Get("node")
+	if node == store.AllNode {
+		node = ""
+	}
+	view := store.AllNode
+	if node != "" {
+		view = node
+	}
+
 	ctx := r.Context()
 	now := time.Now()
 
@@ -273,6 +284,19 @@ func (s *Server) buildDashboardData(r *http.Request) (*DashboardData, error) {
 	}
 	chartCandles := allCandles[firstIndexSince(allCandles, chartFrom):]
 
+	// the node selector and the per-node table appear only when there is more than one node
+	// to choose from; with a single node the aggregate is that node
+	var nodeNames []string
+	if all := computeNodeStats(allCandles); len(all) > 1 {
+		nodeNames = make([]string, len(all))
+		for i, n := range all {
+			nodeNames[i] = n.Name
+		}
+	}
+	if node != "" && !slices.Contains(nodeNames, node) {
+		return nil, &badRequestError{msg: fmt.Sprintf("unknown node %q", node)}
+	}
+
 	// summary cards for fixed trailing windows plus all-time, all derived from allCandles
 	specs := []struct {
 		label string
@@ -292,7 +316,7 @@ func (s *Server) buildDashboardData(r *http.Request) (*DashboardData, error) {
 		if !sp.isAll {
 			candles = allCandles[firstIndexSince(allCandles, now.Add(-sp.dur)):]
 		}
-		count, bytesSum := computeSummary(candles)
+		count, bytesSum := computeSummary(candles, view)
 		summaries = append(summaries, SummaryData{
 			Label:      sp.label,
 			Count:      count,
@@ -307,12 +331,19 @@ func (s *Server) buildDashboardData(r *http.Request) (*DashboardData, error) {
 
 	data := &DashboardData{
 		Summaries:   summaries,
-		ChartJSON:   buildChartData(ctx, chartCandles, aggDuration),
-		Files:       computeTopFiles(chartCandles, 20),
-		Nodes:       computeNodeStats(chartCandles),
-		Countries:   computeTopCountries(chartCandles, 20),
-		HeatmapJSON: buildHeatmapData(computeHeatmap(chartCandles)),
+		ChartJSON:   buildChartData(ctx, chartCandles, aggDuration, view),
+		HeatmapJSON: buildHeatmapData(computeHeatmap(chartCandles, view)),
 		Period:      period,
+		Node:        node,
+		NodeNames:   nodeNames,
+	}
+	if len(nodeNames) > 1 {
+		data.Nodes = computeNodeStats(chartCandles)
+	}
+	// files and countries are stored for the aggregate only, so a per-node view leaves them out
+	if node == "" {
+		data.Files = computeTopFiles(chartCandles, 20)
+		data.Countries = computeTopCountries(chartCandles, 20)
 	}
 	return data, nil
 }
