@@ -175,6 +175,10 @@ func TestServerAPI(t *testing.T) {
 			body:   bytes.NewReader([]byte(`{}`)),
 			result: "{\"error\":\"missing field in JSON: ts\"}\n"},
 		{ts: goodServer, url: "/api/insert", responseCode: http.StatusBadRequest, method: http.MethodPost,
+			body: bytes.NewReader([]byte(
+				`{"from_ip":"127.0.0.1","file_name":"rt_test.mp3","dest":"test","ts":"2026-12-07T10:00:00+24:00"}`)),
+			result: "{\"error\":\"time zone offset out of range in ts\"}\n"},
+		{ts: goodServer, url: "/api/insert", responseCode: http.StatusBadRequest, method: http.MethodPost,
 			body:   bytes.NewReader([]byte(`{"ts":"1970-01-01T01:01:00+01:00"}`)),
 			result: "{\"error\":\"missing field in JSON: dest\"}\n"},
 		{ts: goodServer, url: "/api/insert", responseCode: http.StatusBadRequest, method: http.MethodPost,

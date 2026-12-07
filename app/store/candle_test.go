@@ -156,3 +156,22 @@ func TestInfoBackwardCompat(t *testing.T) {
 	assert.Equal(t, int64(0), c.Nodes["all"].Bytes)
 	assert.Nil(t, c.Nodes["all"].Countries, "missing field unmarshals as nil map")
 }
+
+func TestOffsetInRange(t *testing.T) {
+	tests := []struct {
+		offset int
+		want   bool
+	}{
+		{offset: 0, want: true},
+		{offset: 14 * 3600, want: true},
+		{offset: 24*3600 - 60, want: true},
+		{offset: -(24*3600 - 60), want: true},
+		{offset: 24 * 3600, want: false},
+		{offset: -24 * 3600, want: false},
+		{offset: 24*3600 + 59*60, want: false},
+	}
+	for _, tc := range tests {
+		ts := time.Date(2026, 12, 7, 10, 0, 0, 0, time.FixedZone("", tc.offset))
+		assert.Equal(t, tc.want, OffsetInRange(ts), "offset %d", tc.offset)
+	}
+}
