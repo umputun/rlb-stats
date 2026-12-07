@@ -660,3 +660,19 @@ func TestServerDashboardPartialBars(t *testing.T) {
 		assert.Equal(t, 1, strings.Count(body, `"itemStyle":{"opacity":0.4}`))
 	})
 }
+
+func TestServerDashboardCountryNames(t *testing.T) {
+	engine, err := store.NewBolt(filepath.Join(t.TempDir(), "stats.bd"))
+	require.NoError(t, err)
+	require.NoError(t, engine.Save(store.Candle{StartMinute: time.Now().Add(-10 * time.Minute).Truncate(time.Minute),
+		Nodes: map[string]store.Info{store.AllNode: {Volume: 3, Countries: map[string]int{"DE": 2, "ZZ": 1}}}}))
+	ts := httptest.NewServer((&Server{Engine: engine, Aggregator: &store.Aggregator{}}).routes())
+	defer ts.Close()
+	resp, err := http.Get(ts.URL + "/fragment/dashboard?period=1h") //nolint:gosec,noctx // test server url
+	require.NoError(t, err)
+	b, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	assert.Contains(t, string(b), "<td>Germany <small>DE</small></td>")
+	assert.Contains(t, string(b), "<td>ZZ</td>", "an unknown code is shown once, as it is")
+}

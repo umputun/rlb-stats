@@ -63,9 +63,10 @@ type NodeStats struct {
 	Percent    int // 0-100, relative to the top node
 }
 
-// CountryStats holds a country code with its download count and percent of max
+// CountryStats holds a country code and name with its download count and percent of max
 type CountryStats struct {
 	Code    string
+	Name    string // English name, or the code when it is not a known country
 	Count   int
 	Percent int // 0-100, relative to the top country
 }
@@ -154,9 +155,18 @@ func computeTopCountries(candles []store.Candle, limit int) []CountryStats {
 	return topByKey(candles, limit,
 		func(info store.Info) map[string]int { return info.Countries },
 		func(key string, count, percent int) CountryStats {
-			return CountryStats{Code: key, Count: count, Percent: percent}
+			return CountryStats{Code: key, Name: countryName(key), Count: count, Percent: percent}
 		},
 	)
+}
+
+// countryName returns the English name of an ISO 3166-1 alpha-2 code, or the code itself
+// when it names no known country
+func countryName(code string) string {
+	if name, ok := countryNames[code]; ok {
+		return name
+	}
+	return code
 }
 
 // topByKey is the shared body of computeTopFiles and computeTopCountries. getMap picks
