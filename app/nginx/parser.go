@@ -14,38 +14,51 @@ import (
 	"github.com/umputun/rlb-stats/app/store"
 )
 
-// LogFormat is the required nginx log_format directive expected by Parse. Any deployment
-// pointing rlb-stats at an access log must configure nginx with this exact format so
-// every field lands where the regex looks for it.
-const LogFormat = `$remote_addr - - [$time_local] "$request" $status $body_bytes_sent ` +
+// LogFormat is the nginx log_format directive Parse expects. Any deployment pointing
+// rlb-stats at an access log should configure nginx with this exact format so every field
+// lands where the regex looks for it. The $request_time after $http_range is optional for
+// the parser: lines in the shorter LogFormatV1 still parse, with no duration.
+const LogFormat = LogFormatV1 + ` $request_time`
+
+// LogFormatV1 is the first version of the format, which ends at $http_range. Parse
+// accepts it so a deployment configured from the earlier README keeps counting.
+const LogFormatV1 = `$remote_addr - - [$time_local] "$request" $status $body_bytes_sent ` +
 	`"$http_host" "$http_referer" "$http_user_agent" $scheme ` +
 	`"$http_cf_connecting_ip" "$http_cf_ipcountry" "$http_range"`
 
 // timeLayout matches nginx's $time_local, e.g. 26/Apr/2026:21:52:30 +0000
 const timeLayout = "02/Jan/2006:15:04:05 -0700"
 
-// lineRE matches the full log_format. The three trailing CF fields are REQUIRED: a line
-// without them fails parse so pre-update nginx output logs at DEBUG rather than being
-// silently matched with empty CF values.
+// lineRE matches LogFormat. The three CF fields of LogFormatV1 are required: a line
+// without them fails parse so pre-update nginx output logs at DEBUG instead of being
+// silently matched with empty CF values. The $request_time LogFormat adds is optional.
 var lineRE = regexp.MustCompile(
 	`^(?P<remote>\S+) \S+ \S+ \[(?P<time>[^\]]+)\] ` +
 		`"(?P<request>[^"]*)" (?P<status>\d+) (?P<bytes>\d+) ` +
 		`"(?P<host>[^"]*)" "(?P<referer>[^"]*)" "(?P<ua>[^"]*)" (?P<scheme>\S+) ` +
-		`"(?P<cfip>[^"]*)" "(?P<cfcountry>[^"]*)" "(?P<range>[^"]*)"\s*$`,
+		`"(?P<cfip>[^"]*)" "(?P<cfcountry>[^"]*)" "(?P<range>[^"]*)"` +
+		`(?: (?P<rtime>\S+))?\s*$`,
 )
 
 // Parsed holds the raw fields a single log line yields; it is what Filter inspects before
 // the record is converted to store.LogRecord. Keeping method, status, host and path out
 // of LogRecord lets Filter decide without constructing the heavier record.
 type Parsed struct {
-	Method   string
-	Status   int
-	Path     string
-	Host     string
-	ClientIP string
-	Country  string
-	Bytes    int64
-	Date     time.Time
+	Method    string
+	Status    int
+	Path      string
+	Host      string
+	ClientIP  string
+	Country   string
+	UserAgent string // $http_user_agent, empty when nginx logged "-"
+	Range     string // $http_range, empty when nginx logged "-"
+	Bytes     int64
+	Date      time.Time // $time_local: when nginx finished the request and wrote the line
+
+	// $request_time: from the first byte read from the client to the log write. Timed is
+	// false for LogFormatV1 lines and for a value that is not a duration.
+	Timed    bool
+	Duration time.Duration
 }
 
 // ErrBadLine indicates a line that does not match the required log_format. Callers log
@@ -88,16 +101,63 @@ func Parse(line string) (Parsed, error) {
 		return Parsed{}, fmt.Errorf("%w: malformed request %q", ErrBadLine, g["request"])
 	}
 
-	return Parsed{
-		Method:   method,
-		Status:   status,
-		Path:     path,
-		Host:     g["host"],
-		ClientIP: resolveClientIP(g["cfip"], g["remote"]),
-		Country:  resolveCountry(g["cfcountry"]),
-		Bytes:    bytesVal,
-		Date:     t,
-	}, nil
+	p := Parsed{
+		Method:    method,
+		Status:    status,
+		Path:      path,
+		Host:      g["host"],
+		ClientIP:  resolveClientIP(g["cfip"], g["remote"]),
+		Country:   resolveCountry(g["cfcountry"]),
+		UserAgent: unescape(dashEmpty(g["ua"])),
+		Range:     dashEmpty(g["range"]),
+		Bytes:     bytesVal,
+		Date:      t,
+	}
+	if g["rtime"] != "" {
+		parseDuration(&p, g["rtime"])
+	}
+	return p, nil
+}
+
+// parseDuration fills the duration from $request_time. A malformed value leaves it unknown
+// instead of failing the line: the download still counts. nginx writes seconds with
+// millisecond precision; anything negative, NaN or beyond a decade is not a request time.
+func parseDuration(p *Parsed, rtime string) {
+	if secs, err := strconv.ParseFloat(rtime, 64); err == nil && secs >= 0 && secs < 10*365*24*3600 {
+		p.Timed = true
+		p.Duration = time.Duration(secs * float64(time.Second)).Round(time.Millisecond)
+	}
+}
+
+// dashEmpty maps nginx's "-" placeholder for an absent header to an empty string.
+func dashEmpty(s string) string {
+	if s == "-" {
+		return ""
+	}
+	return s
+}
+
+// unescape reverses nginx's default access-log escaping, which writes the double quote,
+// the backslash and every byte outside printable ASCII as \xHH, so a user agent quoting
+// "x" arrives as \x22x\x22 and a UTF-8 name as Z\xC3\xBCrich. Sequences that are not a
+// valid \xHH pair stay as they are, and the result is valid UTF-8.
+func unescape(s string) string {
+	if !strings.Contains(s, `\x`) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+3 < len(s) && s[i+1] == 'x' {
+			if v, err := strconv.ParseUint(s[i+2:i+4], 16, 8); err == nil {
+				b.WriteByte(byte(v))
+				i += 3
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return strings.ToValidUTF8(b.String(), "\uFFFD")
 }
 
 // ToRecord builds the store.LogRecord that lands in the aggregator. DestHost is the Host
