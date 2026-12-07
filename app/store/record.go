@@ -22,21 +22,22 @@ var (
 // the byte threshold are recorded too, so the counting rule can be applied again later. The
 // client is kept only as a keyed hash of its IP and user agent.
 type Record struct {
-	End      time.Time `json:"t"`            // when nginx finished the request
-	Duration int64     `json:"d,omitempty"`  // request time in milliseconds, when logged
-	Timed    bool      `json:"dt,omitempty"` // Duration is known
-	File     string    `json:"f"`
-	Host     string    `json:"h,omitempty"`
-	Status   int       `json:"s"`
-	Bytes    int64     `json:"b"`
-	Range    string    `json:"r,omitempty"`
-	Listener string    `json:"l"`            // keyed hash of client IP and user agent
-	App      string    `json:"a,omitempty"`  // player, bot, library or browser name
-	Kind     string    `json:"k,omitempty"`  // app, bot, library or browser
-	Device   string    `json:"dv,omitempty"` // device category: mobile, computer, smart_speaker, ...
-	Country  string    `json:"c,omitempty"`
-	City     string    `json:"ci,omitempty"`
-	Counted  bool      `json:"n,omitempty"` // this request completed a counted download
+	End      time.Time   `json:"t"`            // when nginx finished the request
+	Duration int64       `json:"d,omitempty"`  // request time in milliseconds, when logged
+	Timed    bool        `json:"dt,omitempty"` // Duration is known
+	File     string      `json:"f"`
+	Host     string      `json:"h,omitempty"`
+	Status   int         `json:"s"`
+	Bytes    int64       `json:"b"`
+	Range    string      `json:"r,omitempty"`
+	Listener string      `json:"l"`            // keyed hash of client IP and user agent
+	App      string      `json:"a,omitempty"`  // player, bot, library or browser name
+	Kind     string      `json:"k,omitempty"`  // app, bot, library or browser
+	Device   string      `json:"dv,omitempty"` // device category: mobile, computer, smart_speaker, ...
+	Country  string      `json:"c,omitempty"`
+	City     string      `json:"ci,omitempty"`
+	LatLon   *[2]float64 `json:"ll,omitempty"` // the city's latitude and longitude, to two decimal places
+	Counted  bool        `json:"n,omitempty"`  // this request completed a counted download
 	// Stream marks a listening session of the live stream: not a download, and Duration is how
 	// long the listener stayed connected
 	Stream bool `json:"ls,omitempty"`

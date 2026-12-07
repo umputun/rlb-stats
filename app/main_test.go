@@ -204,7 +204,7 @@ func TestOpenGeoIP(t *testing.T) {
 	locate, credit, err = openGeoIP("geo/testdata/test.mmdb")
 	require.NoError(t, err)
 	require.NotNil(t, locate)
-	assert.Equal(t, geo.Location{Country: "GB", City: "London"}, locate("192.0.2.17"))
+	assert.Equal(t, geo.Location{Country: "GB", City: "London", LatLon: &[2]float64{51.51, -0.09}}, locate("192.0.2.17"))
 	assert.Equal(t, "https://www.maxmind.com", credit.URL, "the dashboard credits the database's vendor")
 
 	_, _, err = openGeoIP(filepath.Join(t.TempDir(), "missing.mmdb"))

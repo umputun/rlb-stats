@@ -150,15 +150,17 @@ func (c *Consumer) consumeLine(line string) (store.Record, store.LogRecord, line
 		return store.Record{}, store.LogRecord{}, skippedLine
 	}
 	var city string
+	var latLon *[2]float64
 	// behind Cloudflare without CF-Connecting-IP the client IP is the edge server's, so its
 	// location would replace the visitor's country from CF-IPCountry
 	if c.Locate != nil && (!c.Cloudflare || p.CFConnectingIP != "") {
 		if loc := c.Locate(p.ClientIP); loc.Country != "" {
-			p.Country, city = loc.Country, loc.City
+			p.Country, city, latLon = loc.Country, loc.City, loc.LatLon
 		}
 	}
 	rec := store.Record{End: p.Date, Timed: p.Timed, Duration: p.Duration.Milliseconds(), File: p.Path, Host: p.Host,
-		Status: p.Status, Bytes: p.Bytes, Range: p.Range, Listener: p.ClientIP, Country: p.Country, City: city}
+		Status: p.Status, Bytes: p.Bytes, Range: p.Range, Listener: p.ClientIP, Country: p.Country, City: city,
+		LatLon: latLon}
 	if c.Listener != nil {
 		rec.Listener = c.Listener(p.ClientIP, p.UserAgent)
 	}

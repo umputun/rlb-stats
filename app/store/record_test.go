@@ -25,7 +25,8 @@ func TestBolt_Records(t *testing.T) {
 
 	recs := []Record{
 		{End: t0.Add(2 * time.Minute), Listener: "b", File: "/e.mp3", Bytes: 2},
-		{End: t0, Listener: "a", File: "/e.mp3", Bytes: 1, Counted: true, App: "Overcast"},
+		{End: t0, Listener: "a", File: "/e.mp3", Bytes: 1, Counted: true, App: "Overcast", City: "London",
+			LatLon: &[2]float64{51.51, -0.09}},
 		{End: t0, Listener: "c", File: "/e.mp3", Bytes: 3}, // the same nanosecond as a
 	}
 	require.NoError(t, s.SaveBatch(Batch{Candles: []Candle{c}, Records: recs, LogPath: "/var/log/a.log", Pos: TailPosition{Offset: 9}}))
@@ -43,6 +44,8 @@ func TestBolt_Records(t *testing.T) {
 	assert.Equal(t, []string{"a", "c", "b"}, []string{got[0].Listener, got[1].Listener, got[2].Listener}, "oldest first")
 	assert.True(t, got[0].Counted)
 	assert.Equal(t, "Overcast", got[0].App)
+	assert.Equal(t, &[2]float64{51.51, -0.09}, got[0].LatLon)
+	assert.Nil(t, got[1].LatLon)
 
 	got = nil
 	require.NoError(t, s.Records(context.Background(), t0.Add(time.Minute), t0.Add(time.Hour), func(r Record) error {
