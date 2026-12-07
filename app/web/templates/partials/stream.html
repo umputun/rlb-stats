@@ -1,0 +1,36 @@
+{{define "stream"}}
+{{with .Stream}}{{if or .Broadcasts .Untimed}}
+<section id="stream">
+    <h2>Live Stream</h2>
+    {{if .Broadcasts}}
+    <p><small>Listeners connected during the latest broadcast. nginx logs a listener when they disconnect, so a broadcast still on air shows only those who have left.</small></p>
+    <div id="stream-chart" class="chart-container" data-echarts>
+    </div>
+    <script type="application/json" id="stream-data">{{.ChartJSON}}</script>
+    <table class="striped">
+        <thead>
+            <tr>
+                <th>Started</th>
+                <th>Ended</th>
+                <th>Peak</th>
+                <th>Listeners</th>
+                <th>Average listening</th>
+            </tr>
+        </thead>
+        <tbody>
+            {{range .Broadcasts}}
+            <tr>
+                <td><time datetime="{{.Start}}" data-local>{{.StartLbl}}</time></td>
+                <td><time datetime="{{.End}}" data-local>{{.EndLbl}}</time></td>
+                <td>{{.Peak}}</td>
+                <td>{{.Listeners}}</td>
+                <td>{{.AvgMinutes}} min</td>
+            </tr>
+            {{end}}
+        </tbody>
+    </table>
+    {{end}}
+    {{if .Untimed}}<p><small>{{.Untimed}} sessions were logged without the request time and are left out. Add <code>$request_time</code> to the nginx log format, as the README shows, to see them.</small></p>{{end}}
+</section>
+{{end}}{{end}}
+{{end}}

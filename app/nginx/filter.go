@@ -56,19 +56,8 @@ func NewFilter(methods []string, statuses []int, paths []string, hosts []string)
 
 // Keep reports whether a parsed line should be fed to the aggregator.
 func (f Filter) Keep(p Parsed) bool {
-	// Methods: empty set means GET-only (hard default, keeps HEAD out)
-	if len(f.Methods) == 0 {
-		if p.Method != "GET" {
-			return false
-		}
-	} else if _, ok := f.Methods[p.Method]; !ok {
+	if !f.keepRequest(p) {
 		return false
-	}
-
-	if len(f.Status) > 0 {
-		if _, ok := f.Status[p.Status]; !ok {
-			return false
-		}
 	}
 
 	if len(f.Hosts) > 0 {
@@ -92,4 +81,36 @@ func (f Filter) Keep(p Parsed) bool {
 	}
 
 	return true
+}
+
+// keepRequest reports whether the line's method and status pass, the part of Keep that also
+// applies to the live stream, whose host and path are set apart from the download filters
+func (f Filter) keepRequest(p Parsed) bool {
+	// Methods: empty set means GET-only (hard default, keeps HEAD out)
+	if len(f.Methods) == 0 {
+		if p.Method != "GET" {
+			return false
+		}
+	} else if _, ok := f.Methods[p.Method]; !ok {
+		return false
+	}
+
+	if len(f.Status) > 0 {
+		if _, ok := f.Status[p.Status]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// Stream names the live stream in the log: its host and path, compared exactly. An empty
+// Host turns stream recognition off.
+type Stream struct {
+	Host string
+	Path string
+}
+
+// matches reports whether the line is a request for the live stream
+func (s Stream) matches(p Parsed) bool {
+	return s.Host != "" && p.Host == s.Host && p.Path == s.Path
 }

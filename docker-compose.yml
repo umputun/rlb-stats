@@ -32,3 +32,4 @@ services:
     # - NGINX_HOST=cdn.radio-t.com
     # - NGINX_FROM_START=true
     # - GEOIP_DB=/srv/geoip/dbip-city-lite.mmdb
+    # - STREAM_HOST=stream.radio-t.com

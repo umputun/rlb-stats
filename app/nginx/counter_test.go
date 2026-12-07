@@ -193,3 +193,11 @@ func TestRestoreKeepsFractionalSeconds(t *testing.T) {
 	assert.False(t, restored.Count(&store.Record{End: t0.Add(time.Hour), Listener: "a", File: "/e.mp3", Bytes: 1 << 20}),
 		"the restored window is the counted one")
 }
+
+func TestCounterRestoreSkipsStream(t *testing.T) {
+	t0 := time.Date(2026, 12, 5, 20, 0, 0, 0, time.UTC)
+	c := &Counter{}
+	c.Restore(store.Record{End: t0, Listener: "a", File: "/", Bytes: 50 << 20, Stream: true})
+	assert.False(t, c.Count(&store.Record{End: t0.Add(time.Hour), Listener: "a", File: "/", Bytes: 500_000}),
+		"a listening session opens no counting window, so half a megabyte does not reach the threshold")
+}
