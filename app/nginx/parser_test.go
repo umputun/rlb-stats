@@ -2,6 +2,10 @@ package nginx
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -217,4 +221,116 @@ func TestParsedToRecord(t *testing.T) {
 	assert.Equal(t, int64(1000), r.Bytes)
 	assert.Equal(t, "US", r.Country)
 	assert.Equal(t, p.Date, r.Date)
+}
+
+func TestParseFormatV2(t *testing.T) {
+	const v1 = `108.162.220.92 - - [26/Apr/2026:21:52:32 +0000] "GET /rt_podcast1010.mp3 HTTP/2.0" 206 2097152 ` +
+		`"cdn.radio-t.com" "-" "Podcasts/4025.510.6 CFNetwork/3860.500.112 \x22x\x22" https "31.46.245.136" "CH" "bytes=0-2097151"`
+
+	tests := []struct {
+		name      string
+		line      string
+		wantTimed bool
+		want      time.Duration
+	}{
+		{name: "format v1 line has no duration", line: v1},
+		{name: "duration in seconds with milliseconds", line: v1 + ` 12.345`, wantTimed: true, want: 12345 * time.Millisecond},
+		{name: "a long stream listener", line: v1 + ` 3605.120`, wantTimed: true, want: 3605120 * time.Millisecond},
+		{name: "zero is a duration", line: v1 + ` 0.000`, wantTimed: true},
+		{name: "dash keeps the line, duration unknown", line: v1 + ` -`},
+		{name: "non-numeric keeps the line, duration unknown", line: v1 + ` n/a`},
+		{name: "NaN keeps the line, duration unknown", line: v1 + ` NaN`},
+		{name: "negative keeps the line, duration unknown", line: v1 + ` -1.5`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := Parse(tc.line)
+			require.NoError(t, err)
+			assert.Equal(t, "31.46.245.136", p.ClientIP)
+			assert.Equal(t, "CH", p.Country)
+			assert.Equal(t, int64(2097152), p.Bytes)
+			assert.Equal(t, `Podcasts/4025.510.6 CFNetwork/3860.500.112 "x"`, p.UserAgent, "nginx's \\x22 escapes decoded")
+			assert.Equal(t, "bytes=0-2097151", p.Range)
+			assert.Equal(t, tc.wantTimed, p.Timed, "timed")
+			assert.Equal(t, tc.want, p.Duration, "duration")
+		})
+	}
+}
+
+func TestParseRejectsExtraFields(t *testing.T) {
+	// one field after $http_range is the duration; more is a log_format this parser does not
+	// know, and guessing which field is which would misread the line
+	line := `10.0.0.1 - - [26/Apr/2026:21:52:30 +0000] "GET /a.mp3 HTTP/2.0" 200 100 "cdn" "-" "x" https "-" "-" "-" 0.5 "OK"`
+	_, err := Parse(line)
+	assert.ErrorIs(t, err, ErrBadLine)
+}
+
+func TestParseDashUserAgentAndRange(t *testing.T) {
+	line := `10.0.0.1 - - [26/Apr/2026:21:52:30 +0000] "GET /a.mp3 HTTP/2.0" 200 100 "cdn" "-" "-" https "-" "-" "-"`
+	p, err := Parse(line)
+	require.NoError(t, err)
+	assert.Empty(t, p.UserAgent)
+	assert.Empty(t, p.Range)
+}
+
+// TestLogFormatsParse fills every variable of the documented log_format directives with a
+// sample value and parses the result, so LogFormat, LogFormatV1 and lineRE cannot drift apart.
+func TestLogFormatsParse(t *testing.T) {
+	values := map[string]string{
+		"$remote_addr": "10.0.0.1", "$time_local": "26/Apr/2026:21:52:30 +0000", "$request": "GET /a.mp3 HTTP/2.0",
+		"$status": "206", "$body_bytes_sent": "100", "$http_host": "cdn", "$http_referer": "-",
+		"$http_user_agent": `Overcast/3.0 (+http://overcast.fm/; iOS podcast app)`, "$scheme": "https",
+		"$http_cf_connecting_ip": "1.2.3.4", "$http_cf_ipcountry": "DE", "$http_range": "bytes=0-99",
+		"$request_time": "1.500",
+	}
+	varRE := regexp.MustCompile(`\$[a-z_]+`)
+	fill := func(format string) string {
+		return varRE.ReplaceAllStringFunc(format, func(v string) string {
+			val, ok := values[v]
+			require.True(t, ok, "no sample value for %s", v)
+			return val
+		})
+	}
+
+	p, err := Parse(fill(LogFormat))
+	require.NoError(t, err)
+	assert.Equal(t, Parsed{Method: "GET", Status: 206, Path: "/a.mp3", Host: "cdn", ClientIP: "1.2.3.4", Country: "DE",
+		UserAgent: values["$http_user_agent"], Range: "bytes=0-99", Bytes: 100, Date: p.Date,
+		Timed: true, Duration: 1500 * time.Millisecond}, p)
+
+	p, err = Parse(fill(LogFormatV1))
+	require.NoError(t, err)
+	assert.False(t, p.Timed)
+	assert.Equal(t, "DE", p.Country)
+}
+
+func TestUnescape(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{in: "plain", want: "plain"},
+		{in: `Z\xC3\xBCrich`, want: "Zürich"},
+		{in: `S\xC3\xA3o Paulo`, want: "São Paulo"},
+		{in: `say \x22hi\x22`, want: `say "hi"`},
+		{in: `bad \xZZ escape`, want: `bad \xZZ escape`},
+		{in: `truncated \x4`, want: `truncated \x4`},
+		{in: `lone byte \xFF`, want: "lone byte �"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.in, func(t *testing.T) {
+			assert.Equal(t, tc.want, unescape(tc.in))
+		})
+	}
+}
+
+// TestReadmeLogFormat keeps the log_format directive in README.md, which is what operators
+// copy into nginx, identical to LogFormat.
+func TestReadmeLogFormat(t *testing.T) {
+	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	require.NoError(t, err)
+	m := regexp.MustCompile(`(?s)log_format rlbstats (.*?);\n`).FindSubmatch(readme)
+	require.NotNil(t, m, "log_format rlbstats directive not found in README.md")
+	var joined strings.Builder
+	for _, part := range regexp.MustCompile(`'([^']*)'`).FindAllSubmatch(m[1], -1) {
+		joined.Write(part[1])
+	}
+	assert.Equal(t, LogFormat, joined.String())
 }
