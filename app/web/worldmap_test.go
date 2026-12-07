@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	lgr "github.com/go-pkgz/lgr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -100,7 +102,10 @@ func TestServerDashboardCountryMap(t *testing.T) {
 		return string(b)
 	}
 	body := get("/fragment/dashboard?period=1h")
-	assert.Contains(t, body, `data-map="world" data-map-url="/static/world.json"`)
+	assert.Contains(t, body, `<div id="countries-map" class="chart-container" data-map="world" data-map-url="/static/world.json">`,
+		"no data-echarts on the map, so a charts.js without map support skips it")
+	assert.Contains(t, get("/static/charts.js"), `querySelectorAll("[data-echarts], [data-map]")`,
+		"so the charts.js that draws the map selects its container")
 	assert.Contains(t, body, "Not on the map: Singapore.")
 	assert.Contains(t, body, `{"name":"Germany","value":2}`)
 	assert.Contains(t, body, `{"name":"Brazil","value":0}`)
@@ -157,4 +162,25 @@ func TestServerCountryMapOverride(t *testing.T) {
 		body = page(t, `{"type":"MultiPolygon","coordinates":`+empty+`}`)
 		assert.Contains(t, body, "Not on the map: Singapore.", "nor does an empty shape: %s", empty)
 	}
+}
+
+func TestReadMapCodesLogsFailure(t *testing.T) {
+	var logged bytes.Buffer
+	lgr.Setup(lgr.Out(&logged), lgr.Err(&logged))
+	defer lgr.Setup()
+
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, worldMapFile), 0o750)) // opens, but can't be read
+	assert.Empty(t, readMapCodes(os.DirFS(dir)))
+	assert.Contains(t, logged.String(), "WARN  can't read map world.json")
+
+	logged.Reset()
+	dir = t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, worldMapFile), []byte(`{"features":`), 0o600))
+	assert.Empty(t, readMapCodes(os.DirFS(dir)))
+	assert.Contains(t, logged.String(), "WARN  can't parse map world.json")
+
+	logged.Reset()
+	assert.NotEmpty(t, readMapCodes((&Server{}).staticAssets()))
+	assert.NotContains(t, logged.String(), "WARN", "the embedded map reads without a warning")
 }

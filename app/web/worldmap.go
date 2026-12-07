@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	log "github.com/go-pkgz/lgr"
 )
 
 // worldMapFile is the map the Top Countries section draws, under static/: Natural Earth's
@@ -22,11 +24,12 @@ func (s *Server) mapCodes() map[string]bool {
 }
 
 // readMapCodes reads the codes of the map file's features in fsys that have an area to shade,
-// a polygon or several; an unreadable file has none
+// a polygon or several; an unreadable file has none and is logged
 func readMapCodes(fsys fs.FS) map[string]bool {
 	codes := map[string]bool{}
 	b, err := fs.ReadFile(fsys, worldMapFile)
 	if err != nil {
+		log.Printf("[WARN] can't read map %s, the dashboard leaves the map out, %s", worldMapFile, err)
 		return codes
 	}
 	var geo struct {
@@ -40,7 +43,8 @@ func readMapCodes(fsys fs.FS) map[string]bool {
 			} `json:"geometry"`
 		} `json:"features"`
 	}
-	if json.Unmarshal(b, &geo) != nil {
+	if err := json.Unmarshal(b, &geo); err != nil {
+		log.Printf("[WARN] can't parse map %s, the dashboard leaves the map out, %s", worldMapFile, err)
 		return codes
 	}
 	for _, f := range geo.Features {

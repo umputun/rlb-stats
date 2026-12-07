@@ -4,11 +4,13 @@ if (typeof htmx !== "undefined") {
     htmx.config.noSwap = [204, 304, "4xx", "5xx"];
 }
 
-// initCharts finds all [data-echarts] containers and initialises ECharts instances
-// from JSON data in their sibling <script type="application/json"> elements.
+// initCharts finds all [data-echarts] and [data-map] containers and initialises ECharts
+// instances from JSON data in their sibling <script type="application/json"> elements. map
+// containers carry no data-echarts, so a page still running a charts.js without map support
+// skips them and draws the other charts.
 function initCharts() {
     if (typeof echarts === "undefined") return; // the CDN script failed to load
-    document.querySelectorAll("[data-echarts]").forEach(function (container) {
+    document.querySelectorAll("[data-echarts], [data-map]").forEach(function (container) {
         var jsonScript = container.nextElementSibling;
         if (!jsonScript || jsonScript.type !== "application/json") return;
 

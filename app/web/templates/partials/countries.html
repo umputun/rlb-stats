@@ -3,7 +3,7 @@
 <section>
     <h2>Top Countries</h2>
     {{if .CountryMap.JSON}}
-    <div id="countries-map" class="chart-container" data-echarts data-map="world" data-map-url="/static/world.json">
+    <div id="countries-map" class="chart-container" data-map="world" data-map-url="/static/world.json">
     </div>
     <script type="application/json" id="countries-map-data">{{.CountryMap.JSON}}</script>
     {{end}}
