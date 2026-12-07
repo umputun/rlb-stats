@@ -20,6 +20,7 @@ import (
 	"github.com/go-pkgz/rest/logger"
 	"github.com/go-pkgz/routegroup"
 
+	"github.com/umputun/rlb-stats/app/geo"
 	"github.com/umputun/rlb-stats/app/store"
 )
 
@@ -35,6 +36,7 @@ type Server struct {
 	Port       int
 	Version    string
 	WebappDir  string           // optional directory with templates/ and static/ overriding the embedded UI
+	GeoCredit  geo.Credit       // attribution the GeoIP database's licence asks for, shown under Top Countries
 	address    string           // set only in tests
 	now        func() time.Time // set only in tests; time.Now when nil
 	templates  *template.Template
@@ -373,6 +375,7 @@ func (s *Server) buildDashboardData(r *http.Request) (*DashboardData, error) {
 	if node == "" {
 		data.Files = computeTopFiles(chartCandles, 20)
 		data.Countries = computeTopCountries(chartCandles, 20)
+		data.GeoCredit = s.GeoCredit
 	}
 	return data, nil
 }

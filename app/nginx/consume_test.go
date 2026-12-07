@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/umputun/rlb-stats/app/geo"
 	"github.com/umputun/rlb-stats/app/store"
 	"github.com/umputun/rlb-stats/app/useragent"
 )
@@ -355,4 +356,61 @@ func TestConsumeRecords(t *testing.T) {
 	assert.Equal(t, 0, engine.saved[1].Nodes["all"].Volume)
 	assert.Equal(t, int64(4000), engine.saved[1].Nodes["all"].Bytes)
 	assert.Equal(t, []store.TailPosition{{Inode: 7, Offset: 2}, {Inode: 7, Offset: 3}}, engine.positions)
+}
+
+func TestConsumeLocates(t *testing.T) {
+	// a stub database: one address it knows, another it does not
+	locate := func(ip string) geo.Location {
+		if ip == "192.0.2.17" {
+			return geo.Location{Country: "GB", City: "London"}
+		}
+		return geo.Location{}
+	}
+	line := func(sec int, remote, cfIP, cfCountry string) string {
+		ts := time.Date(2026, time.April, 26, 21, 0, sec, 0, time.UTC)
+		return fmt.Sprintf(`%s - - [%s] "GET /e.mp3 HTTP/2.0" 200 4000 "cdn" "-" "Overcast/3.0" https "%s" "%s" "-" 1.250`,
+			remote, ts.Format(timeLayout), cfIP, cfCountry)
+	}
+	tests := []struct {
+		name        string
+		line        string
+		cloudflare  bool
+		locate      func(string) geo.Location
+		wantCountry string
+		wantCity    string
+	}{
+		{name: "the database locates $remote_addr", line: line(1, "192.0.2.17", "-", "-"), locate: locate,
+			wantCountry: "GB", wantCity: "London"},
+		{name: "an address the database lacks has no location", line: line(2, "203.0.113.9", "-", "-"), locate: locate},
+		{name: "without a database there is no location", line: line(3, "192.0.2.17", "-", "-")},
+		{name: "a forged country header is ignored without --nginx-cloudflare", line: line(4, "203.0.113.9", "192.0.2.17", "FR"),
+			locate: locate},
+		{name: "behind Cloudflare the database locates the client from CF-Connecting-IP, over CF-IPCountry",
+			line: line(5, "203.0.113.9", "192.0.2.17", "FR"), cloudflare: true, locate: locate, wantCountry: "GB", wantCity: "London"},
+		{name: "behind Cloudflare without CF-Connecting-IP the edge is not looked up",
+			line: line(7, "192.0.2.17", "-", "FR"), cloudflare: true, locate: locate, wantCountry: "FR"},
+		{name: "behind Cloudflare its country fills in where the database has none",
+			line: line(6, "192.0.2.17", "203.0.113.9", "FR"), cloudflare: true, locate: locate, wantCountry: "FR"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			filter, err := NewFilter(nil, nil, nil, nil)
+			require.NoError(t, err)
+			engine := &recordingEngine{}
+			c := &Consumer{Filter: filter, Agg: &store.Aggregator{}, Engine: engine, Counter: &Counter{MinBytes: 1},
+				Cloudflare: tc.cloudflare, Locate: tc.locate}
+			c.Run(lineChan(tc.line))
+
+			require.Len(t, engine.records, 1)
+			assert.Equal(t, tc.wantCountry, engine.records[0].Country)
+			assert.Equal(t, tc.wantCity, engine.records[0].City)
+			require.Len(t, engine.saved, 1)
+			countries := engine.saved[0].Nodes[store.AllNode].Countries
+			if tc.wantCountry == "" {
+				assert.Empty(t, countries)
+				return
+			}
+			assert.Equal(t, map[string]int{tc.wantCountry: 1}, countries, "the minute counts the download under its country")
+		})
+	}
 }

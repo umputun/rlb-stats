@@ -8,6 +8,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/umputun/rlb-stats/app/geo"
 	"github.com/umputun/rlb-stats/app/store"
 )
 
@@ -19,6 +20,7 @@ type DashboardData struct {
 	Files       []FileStats    // top files, across all nodes
 	Nodes       []NodeStats    // nodes in the period sorted by volume; empty when the store has one node
 	Countries   []CountryStats // top countries across all nodes, nginx tail mode only
+	GeoCredit   geo.Credit     // attribution for the database that located the countries, if any
 	HeatmapJSON template.JS    // pre-built ECharts heatmap option
 	Period      string         // currently selected period
 	Velocity    VelocityData   // recent episodes' downloads since release, independent of the period

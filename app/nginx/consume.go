@@ -6,6 +6,7 @@ import (
 
 	log "github.com/go-pkgz/lgr"
 
+	"github.com/umputun/rlb-stats/app/geo"
 	"github.com/umputun/rlb-stats/app/store"
 	"github.com/umputun/rlb-stats/app/useragent"
 )
@@ -40,8 +41,14 @@ type Consumer struct {
 	// Classify names the app behind a user agent; nil leaves records without one
 	Classify func(userAgent string) useragent.Agent
 	// Cloudflare takes the client IP and country from Cloudflare's headers, for nginx behind
-	// Cloudflare; without it they come from $remote_addr and no country is recorded
+	// Cloudflare; without it the client IP is $remote_addr and the country comes only from Locate
 	Cloudflare bool
+	// Locate finds the country and city of a client IP. Its country takes precedence over
+	// Cloudflare's, so country and city come from one source; Cloudflare's fills in where
+	// the database has none, and is kept when Cloudflare logged no client IP, since the
+	// lookup would then locate its edge server. nil leaves the city empty and the country
+	// to Cloudflare.
+	Locate func(ip string) geo.Location
 }
 
 // Run reads lines from in until it is closed, as a Tailer closes it on ctx cancel. Each line
@@ -119,8 +126,16 @@ func (c *Consumer) consumeLine(line string) (store.Record, store.LogRecord, bool
 	if !c.Filter.Keep(p) {
 		return store.Record{}, store.LogRecord{}, false
 	}
+	var city string
+	// behind Cloudflare without CF-Connecting-IP the client IP is the edge server's, so its
+	// location would replace the visitor's country from CF-IPCountry
+	if c.Locate != nil && (!c.Cloudflare || p.CFConnectingIP != "") {
+		if loc := c.Locate(p.ClientIP); loc.Country != "" {
+			p.Country, city = loc.Country, loc.City
+		}
+	}
 	rec := store.Record{End: p.Date, Timed: p.Timed, Duration: p.Duration.Milliseconds(), File: p.Path, Host: p.Host,
-		Status: p.Status, Bytes: p.Bytes, Range: p.Range, Listener: p.ClientIP, Country: p.Country}
+		Status: p.Status, Bytes: p.Bytes, Range: p.Range, Listener: p.ClientIP, Country: p.Country, City: city}
 	if c.Listener != nil {
 		rec.Listener = c.Listener(p.ClientIP, p.UserAgent)
 	}
