@@ -22,6 +22,7 @@
             {{end}}
         </tbody>
     </table>
+    {{if .GeoCredit.URL}}<p><small>{{.GeoCredit.Text}} <a href="{{.GeoCredit.URL}}">{{.GeoCredit.Link}}</a></small></p>{{end}}
 </section>
 {{end}}
 {{end}}

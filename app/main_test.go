@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/umputun/rlb-stats/app/geo"
 	"github.com/umputun/rlb-stats/app/nginx"
 	"github.com/umputun/rlb-stats/app/store"
 )
@@ -188,8 +189,33 @@ func TestNewConsumerCloudflare(t *testing.T) {
 	filter, err := nginx.NewFilter(nil, nil, nil, nil)
 	require.NoError(t, err)
 	for _, cf := range []bool{false, true} {
-		c, err := newConsumer(s, filter, "", 1, cf)
+		c, err := newConsumer(s, filter, "", 1, cf, nil)
 		require.NoError(t, err)
 		assert.Equal(t, cf, c.Cloudflare)
 	}
+}
+
+func TestOpenGeoIP(t *testing.T) {
+	locate, credit, err := openGeoIP("")
+	require.NoError(t, err)
+	assert.Nil(t, locate, "no database, no lookup")
+	assert.Empty(t, credit)
+
+	locate, credit, err = openGeoIP("geo/testdata/test.mmdb")
+	require.NoError(t, err)
+	require.NotNil(t, locate)
+	assert.Equal(t, geo.Location{Country: "GB", City: "London"}, locate("192.0.2.17"))
+	assert.Equal(t, "https://www.maxmind.com", credit.URL, "the dashboard credits the database's vendor")
+
+	_, _, err = openGeoIP(filepath.Join(t.TempDir(), "missing.mmdb"))
+	require.Error(t, err, "a database that does not open stops the start")
+
+	s, err := store.NewBolt(filepath.Join(t.TempDir(), "stats.bd"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+	filter, err := nginx.NewFilter(nil, nil, nil, nil)
+	require.NoError(t, err)
+	c, err := newConsumer(s, filter, "", 1, false, locate)
+	require.NoError(t, err)
+	require.NotNil(t, c.Locate, "the consumer looks clients up")
 }

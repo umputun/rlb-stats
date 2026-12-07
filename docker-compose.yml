@@ -18,6 +18,8 @@ services:
     # and a single-file bind mount would stay pinned to the old (rotated) inode, so
     # rlb-stats would silently stop counting after the first rotation.
     # - /var/log/nginx:/var/log/nginx:ro
+    # A MaxMind DB file for --geoip-db, for example DB-IP Lite's city edition.
+    # - /srv/geoip:/srv/geoip:ro
 
     ports:
     - "8080:8080"
@@ -29,3 +31,4 @@ services:
     # - NGINX_PATH=*.mp3
     # - NGINX_HOST=cdn.radio-t.com
     # - NGINX_FROM_START=true
+    # - GEOIP_DB=/srv/geoip/dbip-city-lite.mmdb

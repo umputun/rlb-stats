@@ -18,6 +18,7 @@ import (
 	log "github.com/go-pkgz/lgr"
 	"github.com/jessevdk/go-flags"
 
+	"github.com/umputun/rlb-stats/app/geo"
 	"github.com/umputun/rlb-stats/app/nginx"
 	"github.com/umputun/rlb-stats/app/store"
 	"github.com/umputun/rlb-stats/app/useragent"
@@ -39,6 +40,7 @@ type opts struct {
 	NginxHost      []string      `long:"nginx-host" env:"NGINX_HOST" env-delim:"," description:"nginx $http_host allowlist; empty = all hosts; comma-separated or repeated"`
 	NginxMinBytes  int64         `long:"nginx-min-bytes" env:"NGINX_MIN_BYTES" default:"1048576" description:"bytes one listener must receive of a file within 24 hours for a download"`
 	RecordsKeep    time.Duration `long:"records-keep" env:"RECORDS_KEEP" default:"9600h" description:"how long to keep per-request records, 0 for ever (minute counts are kept regardless)"`
+	GeoIPDB        string        `long:"geoip-db" env:"GEOIP_DB" description:"MaxMind DB file (GeoLite2 or DB-IP Lite, country or city edition) to locate nginx clients by"`
 	NginxCF        bool          `long:"nginx-cloudflare" env:"NGINX_CLOUDFLARE" description:"take client IP and country from Cloudflare's headers; only for nginx reachable through Cloudflare alone"`
 	NginxFromStart bool          `long:"nginx-from-start" env:"NGINX_FROM_START" description:"with no saved read position for the log, read it from its beginning instead of its end"`
 
@@ -81,13 +83,21 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 
 	var tailWG sync.WaitGroup
+	var geoCredit geo.Credit // shown on the dashboard under the countries the database located
 	keep := recordsRetention(opts.RecordsKeep)
 	if opts.NginxLog != "" {
 		log.Printf("[INFO] tailing nginx access log %s (methods=%v status=%v path=%v host=%v)",
 			opts.NginxLog, opts.NginxMethod, opts.NginxStatus, opts.NginxPath, opts.NginxHost)
 
+		// the database opens before the tailer can store a first read position, so a bad path
+		// stops the start without leaving one behind
+		locate, credit, err := openGeoIP(opts.GeoIPDB)
+		if err != nil {
+			log.Fatalf("[ERROR] can't open the geoip database %s: %v", opts.GeoIPDB, err)
+		}
+		geoCredit = credit
 		tailer, logKey := newTailer(storage, opts.NginxLog, opts.NginxFromStart)
-		consumer, err := newConsumer(storage, filter, logKey, opts.NginxMinBytes, opts.NginxCF)
+		consumer, err := newConsumer(storage, filter, logKey, opts.NginxMinBytes, opts.NginxCF, locate)
 		if err != nil {
 			log.Fatalf("[ERROR] can't set up the nginx consumer: %v", err)
 		}
@@ -127,6 +137,7 @@ func main() {
 		Port:       opts.Port,
 		Version:    revision,
 		WebappDir:  opts.WebappDir,
+		GeoCredit:  geoCredit,
 	}
 	runErr := webServer.Run(ctx)
 	if runErr != nil {
@@ -212,9 +223,10 @@ type tailStore interface {
 // newConsumer sets up the nginx consumer: the tailer's own aggregator, so candles saved by
 // /api/insert never carry tailed records past the stored position; a counter with the open
 // 24-hour windows of the last run restored from its records; listener ids keyed with the
-// store's secret; and app names from the user-agent list
+// store's secret; app names from the user-agent list; and country and city from locate,
+// when it is not nil
 func newConsumer(storage *store.Bolt, filter nginx.Filter, logKey string, minBytes int64,
-	cloudflare bool) (*nginx.Consumer, error) {
+	cloudflare bool, locate func(ip string) geo.Location) (*nginx.Consumer, error) {
 	key, err := storage.ListenerKey()
 	if err != nil {
 		return nil, fmt.Errorf("listener key: %w", err)
@@ -231,7 +243,7 @@ func newConsumer(storage *store.Bolt, filter nginx.Filter, logKey string, minByt
 	if restored > 0 {
 		log.Printf("[INFO] restored the counting windows of %d requests from the last 24 hours", restored)
 	}
-	return &nginx.Consumer{
+	c := &nginx.Consumer{
 		Filter:     filter,
 		Agg:        &store.Aggregator{},
 		Engine:     storage,
@@ -240,7 +252,23 @@ func newConsumer(storage *store.Bolt, filter nginx.Filter, logKey string, minByt
 		Listener:   listenerID(key),
 		Classify:   classifier.Classify,
 		Cloudflare: cloudflare,
-	}, nil
+		Locate:     locate,
+	}
+	return c, nil
+}
+
+// openGeoIP opens the database at path and returns its lookup and the credit its licence
+// asks for, or a nil lookup for an empty path
+func openGeoIP(path string) (func(ip string) geo.Location, geo.Credit, error) {
+	if path == "" {
+		return nil, geo.Credit{}, nil
+	}
+	db, err := geo.Open(path)
+	if err != nil {
+		return nil, geo.Credit{}, err
+	}
+	log.Printf("[INFO] locating clients with %s", path)
+	return db.Lookup, db.Credit(), nil
 }
 
 // listenerID returns a function that maps a client IP and user agent to a short keyed hash,

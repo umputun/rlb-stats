@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/umputun/rlb-stats/app/geo"
 	"github.com/umputun/rlb-stats/app/store"
 )
 
@@ -675,6 +676,27 @@ func TestServerDashboardCountryNames(t *testing.T) {
 	require.NoError(t, resp.Body.Close())
 	assert.Contains(t, string(b), "<td>Germany <small>DE</small></td>")
 	assert.Contains(t, string(b), "<td>ZZ</td>", "an unknown code is shown once, as it is")
+}
+
+func TestServerDashboardGeoCredit(t *testing.T) {
+	engine, err := store.NewBolt(filepath.Join(t.TempDir(), "stats.bd"))
+	require.NoError(t, err)
+	require.NoError(t, engine.Save(store.Candle{StartMinute: time.Now().Add(-10 * time.Minute).Truncate(time.Minute),
+		Nodes: map[string]store.Info{store.AllNode: {Volume: 2, Countries: map[string]int{"DE": 2}}}}))
+	page := func(t *testing.T, credit geo.Credit) string {
+		t.Helper()
+		ts := httptest.NewServer((&Server{Engine: engine, Aggregator: &store.Aggregator{}, GeoCredit: credit}).routes())
+		defer ts.Close()
+		resp, err := http.Get(ts.URL + "/fragment/dashboard?period=1h") //nolint:gosec,noctx // test server url
+		require.NoError(t, err)
+		b, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		return string(b)
+	}
+	assert.Contains(t, page(t, geo.Credit{Text: "IP geolocation by", Link: "DB-IP", URL: "https://db-ip.com"}),
+		`<small>IP geolocation by <a href="https://db-ip.com">DB-IP</a></small>`, "the database's licence asks for a link")
+	assert.NotContains(t, page(t, geo.Credit{}), "IP geolocation by", "no database, no credit")
 }
 
 func TestServerVelocity(t *testing.T) {
