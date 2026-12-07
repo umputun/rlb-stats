@@ -2,6 +2,14 @@
 {{if .Countries}}
 <section>
     <h2>Top Countries</h2>
+    {{if .CountryMap.JSON}}
+    <div id="countries-map" class="chart-container" data-map="world" data-map-url="/static/world.json">
+    </div>
+    <script type="application/json" id="countries-map-data">{{.CountryMap.JSON}}</script>
+    {{end}}
+    {{if or .CountryMap.JSON .CountryMap.Unmapped}}
+    <p><small>{{if .CountryMap.JSON}}Map by <a href="https://www.naturalearthdata.com">Natural Earth</a>.{{end}}{{if .CountryMap.Unmapped}} Not on the map: {{range $i, $n := .CountryMap.Unmapped}}{{if $i}}, {{end}}{{$n}}{{end}}.{{end}}</small></p>
+    {{end}}
     <table>
         <thead>
             <tr>

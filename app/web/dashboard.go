@@ -22,6 +22,7 @@ type DashboardData struct {
 	Countries   []CountryStats // top countries across all nodes, nginx tail mode only
 	GeoCredit   geo.Credit     // attribution for the database that located the countries, if any
 	Apps        AppsData       // top apps across all nodes, nginx tail mode only
+	CountryMap  CountryMap     // downloads per country on a world map, with all of the period's countries
 	HeatmapJSON template.JS    // pre-built ECharts heatmap option
 	Period      string         // currently selected period
 	Velocity    VelocityData   // recent episodes' downloads since release, independent of the period

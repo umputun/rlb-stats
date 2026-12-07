@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	log "github.com/go-pkgz/lgr"
@@ -42,6 +43,9 @@ type Server struct {
 	address     string           // set only in tests
 	now         func() time.Time // set only in tests; time.Now when nil
 	templates   *template.Template
+
+	mapOnce    sync.Once
+	mapCodeSet map[string]bool // see mapCodes
 }
 
 // Run starts a web-server and blocks until ctx is cancelled, then shuts down gracefully.
@@ -383,7 +387,9 @@ func (s *Server) buildDashboardData(r *http.Request) (*DashboardData, error) {
 	// files, countries and apps are stored for the aggregate only, so a per-node view leaves them out
 	if node == "" {
 		data.Files = computeTopFiles(chartCandles, 20)
-		data.Countries = computeTopCountries(chartCandles, 20)
+		countries := computeTopCountries(chartCandles, 0)
+		data.Countries = countries[:min(20, len(countries))]
+		data.CountryMap = buildCountryMap(countries, s.mapCodes())
 		data.Apps = computeTopApps(chartCandles, 20)
 		data.GeoCredit = s.GeoCredit
 	}

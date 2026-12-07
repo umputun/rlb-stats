@@ -4,11 +4,13 @@ if (typeof htmx !== "undefined") {
     htmx.config.noSwap = [204, 304, "4xx", "5xx"];
 }
 
-// initCharts finds all [data-echarts] containers and initialises ECharts instances
-// from JSON data in their sibling <script type="application/json"> elements.
+// initCharts finds all [data-echarts] and [data-map] containers and initialises ECharts
+// instances from JSON data in their sibling <script type="application/json"> elements. map
+// containers carry no data-echarts, so a page still running a charts.js without map support
+// skips them and draws the other charts.
 function initCharts() {
     if (typeof echarts === "undefined") return; // the CDN script failed to load
-    document.querySelectorAll("[data-echarts]").forEach(function (container) {
+    document.querySelectorAll("[data-echarts], [data-map]").forEach(function (container) {
         var jsonScript = container.nextElementSibling;
         if (!jsonScript || jsonScript.type !== "application/json") return;
 
@@ -26,9 +28,37 @@ function initCharts() {
         }
 
         var theme = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : null;
-        charts.push(echarts.init(container, theme));
-        charts[charts.length - 1].setOption(data);
+        var instance = echarts.init(container, theme);
+        charts.push(instance);
+        var mapName = container.dataset.map;
+        if (!mapName) {
+            instance.setOption(data);
+            return;
+        }
+        // a map chart draws once its shapes are loaded; a failed load leaves it empty and is
+        // tried again on the next swap
+        loadMap(mapName, container.dataset.mapUrl).then(function () {
+            if (!instance.isDisposed()) instance.setOption(data);
+        }, function () {
+            delete mapLoads[mapName];
+        });
     });
+}
+
+// mapLoads holds the fetch of each map's GeoJSON by name, so a period switch reuses it
+var mapLoads = {};
+
+// loadMap fetches a GeoJSON file and registers it with ECharts under name, once
+function loadMap(name, url) {
+    if (!mapLoads[name]) {
+        mapLoads[name] = fetch(url).then(function (resp) {
+            if (!resp.ok) throw new Error("map " + url + ": " + resp.status);
+            return resp.json();
+        }).then(function (geo) {
+            echarts.registerMap(name, geo);
+        });
+    }
+    return mapLoads[name];
 }
 
 // charts holds every instance initCharts created, so the ones whose containers a swap
