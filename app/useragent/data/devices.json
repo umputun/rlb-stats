@@ -1,0 +1,305 @@
+{
+  "comments": [
+    "If the match entry is not a bot, you can also match the User-Agent header against this file to identity device and category."
+  ],
+  "$schema": "https://raw.githubusercontent.com/opawg/user-agents-v2/master/schemas/patterns.schema.json",
+  "entries": [
+    {
+      "name": "Apple HomePod",
+      "pattern": "HomePod|^AirPodcasts/\\d",
+      "category": "smart_speaker",
+      "examples": [
+        "AirPodcasts/4022.700.8 CFNetwork/1410.0.3 Darwin/22.6.0"
+      ]
+    },
+    {
+      "name": "Apple iPad",
+      "pattern": "ipad|iPad|IPAD",
+      "category": "mobile"
+    },
+    {
+      "name": "Apple TV",
+      "pattern": "Apple TV|AppleTV|apple;apple_tv",
+      "category": "smart_tv",
+      "examples": [
+        "apple;apple_tv;33ddb95064d1479ab37179579af23b77;;tpapi;3.200.405",
+        "AppleCoreMedia/1.0.0.20K71 (Apple TV; U; CPU OS 16_1 like Mac OS X; en_au)",
+        "TVWatchList/1.0 iOS/27.3 AppleTV/27.3 model/AppleTV14,1 hwp/t8110 build/24K5298d (3; dt:276) AMS/1"
+      ]
+    },
+    {
+      "name": "Apple iPhone",
+      "pattern": "iphone|iOS|iPhone|CFNetwork| ios |phone;ios",
+      "category": "mobile",
+      "examples": [
+        "Fountain/0.5.3 ios https://www.fountain.fm",
+        "Anytime/1.1 b64 (phone;ios Version 15.6.1 (Build 19G82)) https://github.com/amugofjava/anytime_podcast_player"
+      ]
+    },
+    {
+      "name": "Apple Watch",
+      "pattern": "watch|Watch OS|^Watch/\\d+ CFNetwork/",
+      "category": "watch",
+      "examples": [
+        "Watch/1140 CFNetwork/3860.200.71 Darwin/25.1.0"
+      ]
+    },
+    {
+      "name": "Apple iPod",
+      "pattern": "iPod|IPOD",
+      "category": "mobile"
+    },
+    {
+      "name": "Apple HomeView",
+      "pattern": "\\(HomeView;",
+      "category": "smart_speaker",
+      "examples": [
+        "AppleCoreMedia/1.0.0.24V526 (HomeView; U; CPU OS 27_2 like Mac OS X; en_us)"
+      ],
+      "comments": "must match above Apple Computer"
+    },
+    {
+      "name": "Apple Computer",
+      "pattern": "OS X|OSX|Macintosh|Macbook|macosx|macOS",
+      "category": "computer",
+      "examples": [
+        "net/http-easy (macosx; racket[CS] 8.15.0.7; 0.8.2)",
+        "Mimir-macOS/1.8.1"
+      ]
+    },
+    {
+      "name": "Google Home",
+      "pattern": "GoogleChirp|Google-Speech-Actions|CrKey.*DeviceType/SmartSpeaker",
+      "category": "smart_speaker",
+      "examples": [
+        "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.4430.225 Safari/537.36 CrKey/1.56.500000 DeviceType/SmartSpeaker"
+      ]
+    },
+    {
+      "name": "Google Chromebook",
+      "pattern": "Chromebook|CrOS",
+      "category": "computer"
+    },
+    {
+      "name": "Android Tablet",
+      "pattern": "[a|A]ndroid.*[t|T]ablet|[t|T]ablet.*[a|A]ndroid|SM-T| GT-|^ZTE;Xview",
+      "category": "mobile",
+      "examples": [
+        "ZTE;Xview;756a522d9f1648b89e76e80be654456a;;tpapi;3.200.454"
+      ]
+    },
+    {
+      "name": "Smart Car",
+      "pattern": "^Spotify/.* \\((Rivian|BYD AUTO|Volvo|gminfo\\d+|G6|G9)\\)",
+      "category": "auto",
+      "examples": [
+        "Spotify/4.4.1.0 Rivian/30 (Rivian)",
+        "Spotify/4.3.2.0 BYD AUTO/29 (BYD AUTO)",
+        "Spotify/4.4.1.0 Volvo/32 (Volvo)",
+        "Spotify/4.0.8.0 gminfo36/23 (gminfo36)",
+        "Spotify/4.0.8.0 gminfo3/23 (gminfo3)",
+        "Spotify/4.4.0.0 G6/29 (G6)",
+        "Spotify/4.4.0.0 G9/29 (G9)"
+      ]
+    },
+    {
+      "name": "Other Smart TV",
+      "pattern": "SmartTV|[Rr]oku|CrKey|AFTT Build|AFTM Build|BRAVIA 4K|Opera TV|SmartTv|TSBNetTV|SMART-TV|SMART_TV|TV Safari|WebTV|InettvBrowser|GoogleTV|HbbTV|smart-tv|TVStick|olleh tv|^sony_tv;ps5;|Microsoft Xbox|^microsoft;xbox_|^Google;Chromecast|^TCL;|^Xiaomi;(MIBOX|MiTV-)|^samsung;(un|qn|ue|uj|ua|ls|qe|qa|lh|gq|gu)\\d|^hisense;(c235x|c205x)|^skyworth;(NoblexTV|SWTV)|^Sony;BRAVIA|^tcl;(c1\\d{2}x|7140x)|^onn\\.;8821x|^Funai;PHILIPS4KTV|^Sagemcom;(VSB|DIW)|^TPV;[A-Z0-9]+AndroidTV;|^(CVT_NULL|MediaTek);SMARTTV;|^NVIDIA;SHIELDAndroidTV|UHDAndroidTV;|^westinghouse;7808x;|^ZTE;B820C|Sky, (ES|EM)|^Cinemo/\\d| Cinemo/\\d|^Amazon;(AFTSSS|AFTMM|AFTSS|AFTKA|AFTT|AFTDCT31|AFTKM|AFTKRT|AFTHA004|AFTEAMR311);|^nowtv;|^SEIRobotics;yes|^Changhong;AIPONT|^Arcadyan;Bouygtel|^Amlogic;ONVO|^Philips;TPM|^MediaTek;39LHA120TP|^samsung-agent/|^AirPlay/\\d.*MFi_AirPlay_Device",
+      "category": "smart_tv",
+      "comments": "Must be before Android Phones",
+      "examples": [
+        "CVT_NULL;SMARTTV;756a522d9f1648b89e76e80be654456a;;tpapi;3.127.32",
+        "Funai;PHILIPS4KTV;756a522d9f1648b89e76e80be654456a;;tpapi;3.200.454",
+        "Google;ChromecastHD;756a522d9f1648b89e76e80be654456a;;tpapi;3.200.454",
+        "hisense;c205x;4916bf2fd1c54ff2bace038314d21f39;;tpapi;3.200.454",
+        "hisense;c235x;4916bf2fd1c54ff2bace038314d21f39;;tpapi;3.200.454",
+        "Hisense;HiSmartTVA4;756a522d9f1648b89e76e80be654456a;;tpapi;3.200.454",
+        "MediaTek;SMARTTV;756a522d9f1648b89e76e80be654456a;;tpapi;3.127.32",
+        "Microsoft Xbox",
+        "microsoft;xbox_series_x;1fc2d01aa9074dde950e8d3dc0eb1729;;tpapi;3.206.319",
+        "NVIDIA;SHIELDAndroidTV;756a522d9f1648b89e76e80be654456a;;tpapi;3.202.356",
+        "onn.;8821x;4916bf2fd1c54ff2bace038314d21f39;;tpapi;3.200.454",
+        "roku;3930mx;4916bf2fd1c54ff2bace038314d21f39;;tpapi;3.200.454",
+        "Sagemcom;VSB3940_TPL;4501664231eb4355ab482f1ca12dc38a;;tpapi;3.199.315",
+        "samsung;qn55q60rafxza;568a50c7e7f64fe3b44a3316ef5590fd;;tpapi;3.194.71",
+        "samsung;ue50tu7020wxxn;568a50c7e7f64fe3b44a3316ef5590fd;;tpapi;3.194.71",
+        "samsung;uj5500;568a50c7e7f64fe3b44a3316ef5590fd;;tpapi;3.167.55",
+        "samsung;un43mu6100;568a50c7e7f64fe3b44a3316ef5590fd;;tpapi;3.194.71",
+        "samsung;un50ru7100fxzc;568a50c7e7f64fe3b44a3316ef5590fd;;tpapi;3.194.71",
+        "samsung;un50tu7000g;568a50c7e7f64fe3b44a3316ef5590fd;;tpapi;3.194.71",
+        "skyworth;NoblexTV;756a522d9f1648b89e76e80be654456a;;tpapi;3.200.454",
+        "sony_tv;ps5;9b18101888dd42948afd0b8792122bec;;tpapi;3.200.405",
+        "Sony;BRAVIA4KUR3;756a522d9f1648b89e76e80be654456a;;tpapi;3.200.454",
+        "Sony;BRAVIA4KVH2;756a522d9f1648b89e76e80be654456a;;tpapi;3.200.454",
+        "tcl;7140x;4916bf2fd1c54ff2bace038314d21f39;;tpapi;3.200.454",
+        "tcl;c102x;4916bf2fd1c54ff2bace038314d21f39;;tpapi;3.200.454",
+        "tcl;c105x;4916bf2fd1c54ff2bace038314d21f39;;tpapi;3.200.454",
+        "tcl;c112x;4916bf2fd1c54ff2bace038314d21f39;;tpapi;3.200.454",
+        "TCL;UnionTV;756a522d9f1648b89e76e80be654456a;;tpapi;3.200.454",
+        "TPV;20202021UHDAndroidTV;756a522d9f1648b89e76e80be654456a;;tpapi;3.200.454",
+        "TPV;202122PhilipsUHDAndroidTV;756a522d9f1648b89e76e80be654456a;;tpapi;3.202.356",
+        "westinghouse;7808x;4916bf2fd1c54ff2bace038314d21f39;;tpapi;3.203.233",
+        "Xiaomi;MIBOX4;756a522d9f1648b89e76e80be654456a;;tpapi;3.200.454",
+        "Xiaomi;MiTV-AESP0;756a522d9f1648b89e76e80be654456a;;tpapi;3.200.454",
+        "Xiaomi;MiTV-MOOQ0;756a522d9f1648b89e76e80be654456a;;tpapi;3.200.454",
+        "ZTE;B820C-A15;756a522d9f1648b89e76e80be654456a;;tpapi;3.202.356",
+        "GW-Device/1.0.0 (Sky, ES140, )",
+        "GW-Device/1.0.0 (Sky, ES240, )",
+        "MR-Device/1.0.0 (Sky, EM150, )",
+        "Cinemo/2023.w35.004.p005100.9fbde87f",
+        "Cinemo/2021.w49.039.p001025.bebbed45",
+        "gcc_linux_MIB3Premium_esolutions_CLU35/1.0 Cinemo/2020.27.9.0",
+        "gcc_linux_wayland_aarch64_pcc_mib3_eu/1.0 Cinemo/1.252.7.100516",
+        "Amazon;AFTSSS;756a522d9f1648b89e76e80be654456a;;tpapi;3.205.189",
+        "Amazon;AFTMM;756a522d9f1648b89e76e80be654456a;;tpapi;3.205.189",
+        "samsung;ua65tu7000uxzn;568a50c7e7f64fe3b44a3316ef5590fd;;tpapi;3.194.71",
+        "samsung;ls32am500nexxy;568a50c7e7f64fe3b44a3316ef5590fd;;tpapi;3.194.71",
+        "nowtv;3801uk;4916bf2fd1c54ff2bace038314d21f39;;tpapi;3.200.454",
+        "samsung;qe49q64ralxxn;568a50c7e7f64fe3b44a3316ef5590fd;;tpapi;3.194.71",
+        "samsung;qa65q75rawxxy;568a50c7e7f64fe3b44a3316ef5590fd;;tpapi;3.194.71",
+        "Amazon;AFTSS;756a522d9f1648b89e76e80be654456a;;tpapi;3.205.189",
+        "Amazon;AFTKA;756a522d9f1648b89e76e80be654456a;;tpapi;3.205.189",
+        "Amazon;AFTT;756a522d9f1648b89e76e80be654456a;;tpapi;3.205.189",
+        "SEIRobotics;yes;756a522d9f1648b89e76e80be654456a;;tpapi;3.200.454",
+        "Amazon;AFTDCT31;756a522d9f1648b89e76e80be654456a;;tpapi;3.205.189",
+        "Changhong;AIPONT;756a522d9f1648b89e76e80be654456a;;tpapi;3.206.326",
+        "Amazon;AFTKM;756a522d9f1648b89e76e80be654456a;;tpapi;3.205.189",
+        "Amazon;AFTKRT;756a522d9f1648b89e76e80be654456a;;tpapi;3.205.189",
+        "Arcadyan;Bouygtel4K;756a522d9f1648b89e76e80be654456a;;tpapi;3.202.356",
+        "Arcadyan;BouygtelTV;756a522d9f1648b89e76e80be654456a;;tpapi;3.122.67",
+        "Sagemcom;DIW377_TPL;88b3d7de4766486991f76b231c9fb782;;tpapi;3.200.405",
+        "Amazon;AFTHA004;756a522d9f1648b89e76e80be654456a;;tpapi;3.205.189",
+        "Google;D6TVStick;756a522d9f1648b89e76e80be654456a;;tpapi;3.200.405",
+        "skyworth;SWTV-20AE;756a522d9f1648b89e76e80be654456a;;tpapi;3.199.315",
+        "samsung;lh32betblggxzd;568a50c7e7f64fe3b44a3316ef5590fd;;tpapi;3.194.71",
+        "Amazon;AFTEAMR311;756a522d9f1648b89e76e80be654456a;;tpapi;3.200.454",
+        "Amlogic;ONVO_42OV6000F;756a522d9f1648b89e76e80be654456a;;tpapi;3.127.32",
+        "Philips;TPM191E;756a522d9f1648b89e76e80be654456a;;tpapi;3.122.67",
+        "MediaTek;39LHA120TP;756a522d9f1648b89e76e80be654456a;;tpapi;3.127.32",
+        "samsung;gq55q60tguxzg;568a50c7e7f64fe3b44a3316ef5590fd;;tpapi;3.194.71",
+        "samsung;gu50tu7079uxzg;568a50c7e7f64fe3b44a3316ef5590fd;;tpapi;3.194.71",
+        "samsung-agent/1.1",
+        "AirPlay/2.0 (App/75.112.0) MFi_AirPlay_Device",
+        "AirPlay/2.0 (App/80.139.0) MFi_AirPlay_Device (MFiModelGroup/d7dGEIeqGIT-tFALlLbwfMSRUpOE6XfLBDv90DJtpfg)"
+      ]
+    },
+    {
+      "name": "Android Phone",
+      "pattern": "ServeStream|Android|android|HTC|ExoPlayer|^AntennaPod/|^GSA/.*\\.arm(64)?$|^sp-agent|^PRDownloader$|^(Turtlecast|TURTLECAST)/|\\((SM-A15|SM-A55|moto g|RMO-NX3)",
+      "category": "mobile",
+      "comments": "Must be after CrKey and Android Tablet",
+      "examples": [
+        "GSA/13.39.12.26.arm64",
+        "GSA/13.39.12.26.arm",
+        "sp-agent",
+        "FileDownloader (Android)",
+        "PRDownloader",
+        "TURTLECAST/0.5.1",
+        "Camino App/5.5.3 (SM-A155M; null; es_US)",
+        "Camino App/5.5.3 (SM-A556E; null; es_US)",
+        "Camino App/5.5.3 (moto g84 5G; null; es_US)",
+        "Camino App/5.5.3 (RMO-NX3; null; es_MX)"
+      ]
+    },
+    {
+      "name": "Windows Computer",
+      "pattern": "Windows|windows|WMPlayer|Winamp|Win32|Win64|NSPlayer|MediaMonkey|NSPlayer|PC",
+      "category": "computer"
+    },
+    {
+      "name": "Amazon Smart Speaker",
+      "pattern": "Alexa|^Echo/|^Amazon;Echo",
+      "category": "smart_speaker",
+      "examples": [
+        "Amazon;Echo_Pop;27d4dfe427b34d57995b463e5d63198d;;tpapi;3.199.422",
+        "Amazon;Echo_Dot;27d4dfe427b34d57995b463e5d63198d;;tpapi;3.199.422",
+        "Amazon;Echo_Dot_with_clock;27d4dfe427b34d57995b463e5d63198d;;tpapi;3.199.422",
+        "Amazon;Echo_Show_5;27d4dfe427b34d57995b463e5d63198d;;tpapi;3.199.422",
+        "Amazon;Echo;27d4dfe427b34d57995b463e5d63198d;;tpapi;3.199.422"
+      ]
+    },
+    {
+      "name": "Other Smart Speaker",
+      "pattern": "sonos|Sonos|^Bose/|^VictorReader|^Bose;Bose_(Home_Speaker|Soundbar|Portable_Home|Smart_Speaker)|^HEOS;DENON|^Denon;DENON-(DWHS|DWMINI)|^Storybutton/|^Bluesound;|^Yamaha;(WX-|YAS_|ATS_|SR-)|^Xiaomi;07G|^(BangAndOlufsen|Bang_And_Olufsen);beo_|^ArgonAudio;SOLO;|^Samsung;HW-(Q9|Q8|Q7|LS60D|S6|S8)|^LenbrookIndustries;NADAmplifier|^Marshall;Uxbridge|^Edifier;MS50A|^Wiim;Pro;|^Naim_Audio;Mu-so|^Audio_Pro;C10MKII|^Devialet;Mania|^Bowers___Wilkins;Zeppelin|^JBL;Charge_5|^Kenwood;|^Audizio;|^Argon;Stream",
+      "category": "smart_speaker",
+      "examples": [
+        "Bluesound;N110;3d1292a4f7bc4cbc853faa331d07348a;;tpapi;3.194.61",
+        "Bluesound;N125;3d1292a4f7bc4cbc853faa331d07348a;;tpapi;3.194.61",
+        "Bluesound;N130;3d1292a4f7bc4cbc853faa331d07348a;;tpapi;3.194.61",
+        "Bluesound;N225v2;3d1292a4f7bc4cbc853faa331d07348a;;tpapi;3.194.61",
+        "Bluesound;N330;3d1292a4f7bc4cbc853faa331d07348a;;tpapi;3.194.61",
+        "Bluesound;P125;3d1292a4f7bc4cbc853faa331d07348a;;tpapi;3.194.61",
+        "Bose;Bose_Home_Speaker_500;1d2cf25b1643474983fae381b00cea3c;;tpapi;3.198.103",
+        "Bose;Bose_Home_Speaker_500",
+        "Bose;Bose_Portable_Home_Speaker;1d2cf25b1643474983fae381b00cea3c;;tpapi;3.198.103",
+        "Bose;Bose_Smart_Speaker_500;1d2cf25b1643474983fae381b00cea3c;;tpapi;3.198.103",
+        "Bose;Bose_Soundbar_700;1d2cf25b1643474983fae381b00cea3c;;tpapi;3.198.103",
+        "Denon;DENON-DWHS_60-150;8f2c0cd9c29f44b39c868f9c7055662c;;tpapi;3.202.330",
+        "HEOS;DENON-DWA_40-200;3c043256d0a14590ab901fdc062e55c7;;tpapi;3.202.330",
+        "Storybutton/1.0",
+        "Yamaha;WX-021;59c7bf046992472ab0689f5fc7fa08e2;1810    ;tpapi;3.201.417",
+        "Xiaomi;07G;54374385375a485fbf9f36689bab8e3a;;tpapi;3.199.375",
+        "BangAndOlufsen;beo_ca16;a2a9ac576f954a84a68513f0928306c7;2.6.56516.0xcc9884b;tpapi;3.194.67",
+        "Bang_And_Olufsen;beo_ez3;a2a9ac576f954a84a68513f0928306c7;2.6.56381.0xf6d7b81;tpapi;3.194.67",
+        "ArgonAudio;SOLO;1d6fc5048b7148989f7d11b41bc959de;;tpapi;3.194.71",
+        "Samsung;HW-Q930C_M;f92d2110c0e3483c82534460ac6b08bf;;tpapi;3.200.454",
+        "LenbrookIndustries;NADAmplifierC338;8e2d49fb22084d0d8bf841c58a23948a;;tpapi;3.194.71",
+        "Yamaha;YAS_209;59c7bf046992472ab0689f5fc7fa08e2;;tpapi;3.198.85",
+        "Marshall;Uxbridge;a56a9ca4c3224149844c062bbebf64a4;;tpapi;3.171.19",
+        "Edifier;MS50A;661cc6a65bf64d34848be578c41514ec;;tpapi;3.199.375",
+        "Samsung;HW-Q990C;f92d2110c0e3483c82534460ac6b08bf;;tpapi;3.200.454",
+        "Samsung;HW-LS60D;f92d2110c0e3483c82534460ac6b08bf;7;tpapi;3.202.330",
+        "Wiim;Pro;c6c01f28b0e842a48f4e7d8f17c2bc8b;;tpapi;3.205.187",
+        "Denon;DENON-DWMINI_40-RCDN10;8f2c0cd9c29f44b39c868f9c7055662c;;tpapi;3.205.187",
+        "Yamaha;ATS_2090;59c7bf046992472ab0689f5fc7fa08e2;;tpapi;3.198.85",
+        "Naim_Audio;Mu-so;c1391bf229944da19cfe28f31e1447e3;4003002.6482.1269.0x39709a;tpapi;3.199.315",
+        "Audio_Pro;C10MKII;5a9bb92bc7e640b1a7d4a79bb0726883;;tpapi;3.199.375",
+        "Samsung;HW-Q990D;f92d2110c0e3483c82534460ac6b08bf;7;tpapi;3.202.330",
+        "Samsung;HW-Q700B;f92d2110c0e3483c82534460ac6b08bf;;tpapi;3.194.61",
+        "Samsung;HW-S61B;f92d2110c0e3483c82534460ac6b08bf;;tpapi;3.194.61",
+        "Devialet;Mania;5aa92cc276d144ad97a77938e86c7ef1;0.0.0.0x9947e26;tpapi;3.200.405",
+        "Samsung;HW-Q800B;f92d2110c0e3483c82534460ac6b08bf;;tpapi;3.194.61",
+        "Bowers___Wilkins;Zeppelin;5342ad44959046b9aa19c537108abed9;1.07.9.1;tpapi;3.194.67",
+        "Samsung;HW-S800B;f92d2110c0e3483c82534460ac6b08bf;;tpapi;3.194.61",
+        "Samsung;HW-S60B;f92d2110c0e3483c82534460ac6b08bf;;tpapi;3.194.61",
+        "Yamaha;SR-X50A;59c7bf046992472ab0689f5fc7fa08e2;;tpapi;3.194.71",
+        "JBL;Charge_5_Wi-Fi;ae8cc5068e6443f3b90da43a356e7578;;tpapi;3.194.61",
+        "Kenwood;CR-ST700SCD;d6b97f06634d476e946238ef2b8eb4e0;;tpapi;3.198.55",
+        "Audizio;Adria;902ce3b9eaa84026afcb93aa46002b5a;;tpapi;3.200.445",
+        "Argon;Stream3;bafeb878ad744864bd2021cbb5988111;;tpapi;3.200.445"
+      ]
+    },
+    {
+      "name": "Other Computer",
+      "pattern": "Lavf/|desktop|Linux|linux|VLC|^okhttp/|CastBox/|X11; (OpenBSD|NetBSD)",
+      "category": "computer",
+      "examples": [
+        "Mozilla/5.0 (X11; OpenBSD i386) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/36.0.1985.125 Safari/537.36",
+        "Mozilla/5.0 (X11; NetBSD) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/27.0.1453.116 Safari/537.36"
+      ]
+    },
+    {
+      "name": "Other Tablet",
+      "pattern": "tablet|Tablet",
+      "category": "mobile"
+    },
+    {
+      "name": "Other Watch",
+      "pattern": "watch|Watch|^Garmin ",
+      "category": "watch"
+    },
+    {
+      "name": "Other Mobile Device",
+      "pattern": "Player FM$|^Podkicker/|spotify_unknown|^Castro|^Swoot Agent| KAIOS/|^Zune/|^PodcastGuru |^Pocket Casts$|^AmazonMusic$|RTL\\+",
+      "category": "mobile",
+      "examples": [
+        "Mozilla/5.0 (Mobile; Nokia_8110_4G; rv:48.0) Gecko/48.0 Firefox/48.0 KAIOS/2.5.1 PodKast",
+        "Zune/4.8",
+        "PodcastGuru 2.0.2-beta3",
+        "Pocket Casts",
+        "AmazonMusic",
+        "RTL+"
+      ]
+    }
+  ]
+}
