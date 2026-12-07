@@ -4,6 +4,7 @@ package geo
 
 import (
 	"fmt"
+	"math"
 	"net/netip"
 	"strings"
 
@@ -11,10 +12,12 @@ import (
 )
 
 // Location is where an IP address is, as far as the database knows: an ISO 3166-1 alpha-2
-// country code and the English city name, each empty when unknown
+// country code and the English city name, each empty when unknown, and the city's latitude
+// and longitude, nil without a city
 type Location struct {
 	Country string
 	City    string
+	LatLon  *[2]float64
 }
 
 // DB looks up locations in one database file, mapped into memory at Open and read on every
@@ -34,6 +37,10 @@ type record struct {
 			En string `maxminddb:"en"`
 		} `maxminddb:"names"`
 	} `maxminddb:"city"`
+	Location struct {
+		Latitude  *float64 `maxminddb:"latitude"`
+		Longitude *float64 `maxminddb:"longitude"`
+	} `maxminddb:"location"`
 }
 
 // Open maps the database at path. It refuses a database without countries, such as an
@@ -51,7 +58,11 @@ func Open(path string) (*DB, error) {
 }
 
 // Lookup returns the location of ip. An address that does not parse, or that the database
-// does not cover, such as a private one, has an empty location.
+// does not cover, such as a private one, has an empty location. Coordinates are kept only
+// with a city, since a database that knows only the country gives the country's centre, and
+// only within the globe's range, which also leaves out NaN and infinity that a malformed
+// file can hold and the record could not be saved with. They are rounded to two decimal
+// places, about a kilometre.
 func (d *DB) Lookup(ip string) Location {
 	addr, err := netip.ParseAddr(ip)
 	if err != nil {
@@ -61,7 +72,17 @@ func (d *DB) Lookup(ip string) Location {
 	if err := d.reader.Lookup(addr.Unmap()).Decode(&rec); err != nil {
 		return Location{}
 	}
-	return Location{Country: rec.Country.ISOCode, City: rec.City.Names.En}
+	loc := Location{Country: rec.Country.ISOCode, City: rec.City.Names.En}
+	lat, lon := rec.Location.Latitude, rec.Location.Longitude
+	if loc.City != "" && lat != nil && lon != nil && *lat >= -90 && *lat <= 90 && *lon >= -180 && *lon <= 180 {
+		loc.LatLon = &[2]float64{round2(*lat), round2(*lon)}
+	}
+	return loc
+}
+
+// round2 rounds a coordinate to two decimal places
+func round2(v float64) float64 {
+	return math.Round(v*100) / 100
 }
 
 // Credit is the attribution a database's licence asks for where its results are shown:

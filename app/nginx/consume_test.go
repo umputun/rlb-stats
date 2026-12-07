@@ -363,7 +363,7 @@ func TestConsumeLocates(t *testing.T) {
 	// a stub database: one address it knows, another it does not
 	locate := func(ip string) geo.Location {
 		if ip == "192.0.2.17" {
-			return geo.Location{Country: "GB", City: "London"}
+			return geo.Location{Country: "GB", City: "London", LatLon: &[2]float64{51.51, -0.09}}
 		}
 		return geo.Location{}
 	}
@@ -379,15 +379,17 @@ func TestConsumeLocates(t *testing.T) {
 		locate      func(string) geo.Location
 		wantCountry string
 		wantCity    string
+		wantLatLon  *[2]float64
 	}{
 		{name: "the database locates $remote_addr", line: line(1, "192.0.2.17", "-", "-"), locate: locate,
-			wantCountry: "GB", wantCity: "London"},
+			wantCountry: "GB", wantCity: "London", wantLatLon: &[2]float64{51.51, -0.09}},
 		{name: "an address the database lacks has no location", line: line(2, "203.0.113.9", "-", "-"), locate: locate},
 		{name: "without a database there is no location", line: line(3, "192.0.2.17", "-", "-")},
 		{name: "a forged country header is ignored without --nginx-cloudflare", line: line(4, "203.0.113.9", "192.0.2.17", "FR"),
 			locate: locate},
 		{name: "behind Cloudflare the database locates the client from CF-Connecting-IP, over CF-IPCountry",
-			line: line(5, "203.0.113.9", "192.0.2.17", "FR"), cloudflare: true, locate: locate, wantCountry: "GB", wantCity: "London"},
+			line: line(5, "203.0.113.9", "192.0.2.17", "FR"), cloudflare: true, locate: locate, wantCountry: "GB", wantCity: "London",
+			wantLatLon: &[2]float64{51.51, -0.09}},
 		{name: "behind Cloudflare without CF-Connecting-IP the edge is not looked up",
 			line: line(7, "192.0.2.17", "-", "FR"), cloudflare: true, locate: locate, wantCountry: "FR"},
 		{name: "behind Cloudflare its country fills in where the database has none",
@@ -405,6 +407,7 @@ func TestConsumeLocates(t *testing.T) {
 			require.Len(t, engine.records, 1)
 			assert.Equal(t, tc.wantCountry, engine.records[0].Country)
 			assert.Equal(t, tc.wantCity, engine.records[0].City)
+			assert.Equal(t, tc.wantLatLon, engine.records[0].LatLon)
 			require.Len(t, engine.saved, 1)
 			countries := engine.saved[0].Nodes[store.AllNode].Countries
 			if tc.wantCountry == "" {

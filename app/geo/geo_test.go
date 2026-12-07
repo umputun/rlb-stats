@@ -18,10 +18,18 @@ func TestLookup(t *testing.T) {
 		ip   string
 		want Location
 	}{
-		{ip: "192.0.2.17", want: Location{Country: "GB", City: "London"}},
-		{ip: "::ffff:192.0.2.17", want: Location{Country: "GB", City: "London"}}, // an IPv4-mapped address as nginx may log it
-		{ip: "198.51.100.5", want: Location{Country: "DE"}},                      // a country with no city
-		{ip: "2001:db8::1", want: Location{Country: "NL", City: "Amsterdam"}},
+		{ip: "192.0.2.17", want: Location{Country: "GB", City: "London", LatLon: &[2]float64{51.51, -0.09}}},
+		// an IPv4-mapped address as nginx may log it
+		{ip: "::ffff:192.0.2.17", want: Location{Country: "GB", City: "London", LatLon: &[2]float64{51.51, -0.09}}},
+		{ip: "198.51.100.5", want: Location{Country: "DE"}},                 // a country with no city: its centre is not kept
+		{ip: "203.0.113.200", want: Location{Country: "FR", City: "Paris"}}, // a city without coordinates
+		{ip: "203.0.113.70", want: Location{Country: "ES", City: "Madrid"}}, // NaN latitude
+		{ip: "203.0.113.17", want: Location{Country: "ES", City: "Madrid"}}, // infinite longitude
+		{ip: "203.0.113.33", want: Location{Country: "ES", City: "Madrid"}}, // latitude above 90
+		{ip: "203.0.113.41", want: Location{Country: "ES", City: "Madrid"}}, // latitude below -90
+		{ip: "203.0.113.49", want: Location{Country: "ES", City: "Madrid"}}, // longitude above 180
+		{ip: "203.0.113.57", want: Location{Country: "ES", City: "Madrid"}}, // longitude below -180
+		{ip: "2001:db8::1", want: Location{Country: "NL", City: "Amsterdam", LatLon: &[2]float64{52.38, 4.9}}},
 		{ip: "10.0.0.1"},       // private, not in the database
 		{ip: "203.0.113.9"},    // public, not in this database
 		{ip: "not-an-address"}, // a $remote_addr that does not parse
