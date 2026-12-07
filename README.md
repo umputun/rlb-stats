@@ -47,7 +47,7 @@ Open http://127.0.0.1:8080/ for the dashboard.
 
 ### Dashboard
 
-Server-side rendered using HTMX, Picocss and ECharts. Loads JS/CSS from `cdn.jsdelivr.net`.
+Server-side rendered using htmx 4, Pico CSS 2 and ECharts 6. Loads JS/CSS from `cdn.jsdelivr.net`, pinned to exact versions with integrity hashes.
 
 - Summary cards: total downloads for 1 hour, 24 hours, 1 week, 1 month and all time, with total bandwidth
 - Downloads histogram (ECharts bar chart) with selectable periods (1h, 12h, 24h, 10d, 30d, 90d, 1y, all). Bars are whole clock or calendar periods in the server's time zone (for example 15 minutes for 24h, a day for 90d, a week starting on Monday for 1y), about 120 per chart. A bar cut by an end of the period, the oldest one when it starts before the period and the newest one while it is in progress, counts only the downloads inside the period; such bars are faded in the chart and marked partial in the table. Beside the chart a table lists the same bars with downloads and bandwidth, newest first; rows shorter than a day are labelled in the viewer's time zone like the chart

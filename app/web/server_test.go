@@ -92,7 +92,7 @@ func TestServerDashboard(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, http.StatusOK, resp.StatusCode)
 		assert.Contains(t, string(body), "initCharts")
-		assert.Contains(t, string(body), "htmx:afterSettle")
+		assert.Contains(t, string(body), "htmx:after:settle")
 	})
 }
 
