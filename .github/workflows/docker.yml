@@ -120,8 +120,8 @@ jobs:
 
     # a workflow_run event names the pushed ref in head_branch without saying whether it was a
     # branch or a tag, so a v-prefixed name is a release only when a tag of that name points at
-    # the commit that was built; for a branch such as v2-dev no image tag is created and :latest
-    # stays where it is (the build job has still pushed its untagged per-platform digests)
+    # the commit that was built; for any other v-prefixed name the build job has still pushed
+    # its untagged per-platform digests
     - name: set docker tag
       id: tag
       env:
