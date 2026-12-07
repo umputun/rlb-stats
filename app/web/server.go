@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"html/template"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -40,11 +42,13 @@ type Server struct {
 	WebappDir   string           // optional directory with templates/ and static/ overriding the embedded UI
 	GeoCredit   geo.Credit       // attribution the GeoIP database's licence asks for, shown under Top Countries
 	Sessions    SessionSource    // live stream sessions; nil leaves out the Live Stream section
+	Records     RecordSource     // request records; nil leaves the listener figures out of the episode page
 	RecordsKeep time.Duration    // how long request records are kept, 0 for ever; sessions older are gone
 	address     string           // set only in tests
 	now         func() time.Time // set only in tests; time.Now when nil
 	templates   *template.Template
 
+	listeners  listenerCache // listener figures of the episode pages
 	mapOnce    sync.Once
 	mapCodeSet map[string]bool // see mapCodes
 }
@@ -134,20 +138,83 @@ func (f fallbackFS) Open(name string) (fs.File, error) {
 	return file, nil
 }
 
-func parseTemplatesFS(fsys fs.FS) (*template.Template, error) {
-	funcMap := template.FuncMap{
-		"list": func(args ...string) []string { return args },
-		"inc":  func(i int) int { return i + 1 },
-	}
-	return template.New("").Funcs(funcMap).ParseFS(fsys, "layout.html", "dashboard.html", "partials/*.html")
+// templateFuncs are the functions the page templates call
+var templateFuncs = template.FuncMap{
+	"list": func(args ...string) []string { return args },
+	"inc":  func(i int) int { return i + 1 },
+	"base": path.Base,
 }
 
-// parseTemplates loads the page templates, from WebappDir if it holds a parsable set and from
-// the binary otherwise. templates are taken as a set because they reference each other.
+// parseTemplatesFS parses the page templates, each file from override when it has one and
+// from embedded otherwise, so a template override lacks, such as a page added after it was
+// copied, comes from the binary. The pages are the embedded root files, so another root file
+// in override, such as a saved copy of a page, is left out; partials come from both. Each file
+// is parsed once: html/template keeps an earlier body when a later definition is empty, so
+// parsing the override over the embedded set would undo an override that empties a template.
+func parseTemplatesFS(embedded, override fs.FS) (*template.Template, error) {
+	pages, err := fs.Glob(embedded, "*.html")
+	if err != nil {
+		return nil, err
+	}
+	partials, err := fs.Glob(embedded, "partials/*.html")
+	if err != nil {
+		return nil, err
+	}
+	paths := map[string]fs.FS{}
+	for _, name := range append(pages, partials...) {
+		paths[name] = embedded
+	}
+	if override != nil {
+		for _, name := range pages {
+			if _, err := fs.Stat(override, name); err == nil {
+				paths[name] = override
+			}
+		}
+		ownPartials, err := fs.Glob(override, "partials/*.html")
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range ownPartials {
+			paths[name] = override
+		}
+	}
+	// the layout first and the dashboard after it, as before, so a dashboard defined in
+	// dashboard.html replaces a default the layout's block gives it; then the other pages
+	// and the partials
+	order := []string{"layout.html", "dashboard.html"}
+	for _, name := range slices.Sorted(maps.Keys(paths)) {
+		if !slices.Contains(order, name) {
+			order = append(order, name)
+		}
+	}
+	tmpl := template.New("").Funcs(templateFuncs)
+	for _, name := range order {
+		if _, ok := paths[name]; !ok {
+			continue
+		}
+		b, err := fs.ReadFile(paths[name], name)
+		if err != nil {
+			return nil, err
+		}
+		// named by base name, as ParseFS names them; parsed from the content, since a file
+		// name is not a glob pattern
+		if _, err := tmpl.New(path.Base(name)).Parse(string(b)); err != nil {
+			return nil, fmt.Errorf("parse %s: %w", name, err)
+		}
+	}
+	return tmpl, nil
+}
+
+// parseTemplates loads the embedded page templates with WebappDir's in place of the ones it
+// has; if those do not parse, the embedded set is used alone
 func (s *Server) parseTemplates() {
+	sub, err := fs.Sub(templateFS, "templates")
+	if err != nil {
+		panic(fmt.Sprintf("embedded templates unavailable: %s", err))
+	}
 	if fsys := s.uiFS("templates"); fsys != nil {
 		dir := filepath.Join(s.WebappDir, "templates")
-		tmpl, err := parseTemplatesFS(fsys)
+		tmpl, err := parseTemplatesFS(sub, fsys)
 		if err == nil {
 			log.Printf("[INFO] serving templates from %s", dir)
 			s.templates = tmpl
@@ -155,11 +222,7 @@ func (s *Server) parseTemplates() {
 		}
 		log.Printf("[WARN] can't parse templates from %s, using embedded, %s", dir, err)
 	}
-	sub, err := fs.Sub(templateFS, "templates")
-	if err != nil {
-		panic(fmt.Sprintf("embedded templates unavailable: %s", err))
-	}
-	s.templates = template.Must(parseTemplatesFS(sub))
+	s.templates = template.Must(parseTemplatesFS(sub, nil))
 }
 
 // staticAssets returns the filesystem with static assets, preferring files from WebappDir
@@ -214,6 +277,14 @@ func (s *Server) routes() http.Handler {
 			http.ServeFileFS(w, r, staticSub, "favicon.ico")
 		})))
 		rUI.Handle("GET /static/", singleRange(http.StripPrefix("/static/", http.FileServerFS(staticSub))))
+	})
+
+	// the episode page reads request records when its figures are not cached, so it gets a
+	// small budget of its own, apart from the dashboard's
+	r.Route(func(rEp *routegroup.Bundle) {
+		rEp.Use(infoLogger.Handler)
+		rEp.Use(rest.Throttle(2))
+		rEp.HandleFunc("GET /episode", s.episodePage)
 	})
 
 	// API routes group

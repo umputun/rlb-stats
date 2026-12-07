@@ -7,6 +7,8 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"math"
+	"path"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -16,6 +18,8 @@ var (
 	recordsBucket = []byte("requests") // Record per counted-or-not request, keyed by end time
 	metaBucket    = []byte("meta")     // small settings the store keeps for itself
 	listenerKeyID = []byte("listener-key")
+
+	maxRecordTime = time.Unix(0, math.MaxInt64) // later than any record's end, the last time a record key can hold
 )
 
 // Record is one request that passed the input filters, as nginx logged it. Requests below
@@ -130,13 +134,17 @@ func (s *Bolt) Records(ctx context.Context, from, to time.Time, fn func(Record) 
 	})
 }
 
-// streamMarker is how an encoded Record marks a stream session, so Sessions can skip the
-// other records without decoding them
-var streamMarker = []byte(`"ls":true`)
+// streamMarker is how an encoded Record marks a stream session, and countedMarker one that
+// completed a counted download, so the queries below can skip the other records without
+// decoding them
+var (
+	streamMarker  = []byte(`"ls":true`)
+	countedMarker = []byte(`"n":true`)
+)
 
-// Sessions calls fn for each live stream session that ended in [from, to), oldest first. It
-// reads the same records as Records, decoding only the sessions, which are a small share of them.
-func (s *Bolt) Sessions(ctx context.Context, from, to time.Time, fn func(Record) error) error {
+// matching calls fn for each record that ended in [from, to) and whose encoding contains
+// marker, oldest first, decoding only those, and stops at the first error fn returns
+func (s *Bolt) matching(ctx context.Context, from, to time.Time, marker []byte, fn func(Record) error) error {
 	return s.db.View(func(tx *bolt.Tx) error {
 		c := tx.Bucket(recordsBucket).Cursor()
 		end := recordKey(to, 0)
@@ -144,11 +152,11 @@ func (s *Bolt) Sessions(ctx context.Context, from, to time.Time, fn func(Record)
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if !bytes.Contains(v, streamMarker) {
+			if !bytes.Contains(v, marker) {
 				continue
 			}
 			var r Record
-			if err := json.Unmarshal(v, &r); err != nil || !r.Stream {
+			if err := json.Unmarshal(v, &r); err != nil {
 				continue
 			}
 			if err := fn(r); err != nil {
@@ -156,6 +164,71 @@ func (s *Bolt) Sessions(ctx context.Context, from, to time.Time, fn func(Record)
 			}
 		}
 		return nil
+	})
+}
+
+// Sessions calls fn for each live stream session that ended in [from, to), oldest first. It
+// reads the same records as Records, decoding only the sessions, which are a small share of them.
+func (s *Bolt) Sessions(ctx context.Context, from, to time.Time, fn func(Record) error) error {
+	return s.matching(ctx, from, to, streamMarker, func(r Record) error {
+		if !r.Stream {
+			return nil
+		}
+		return fn(r)
+	})
+}
+
+// listenerField opens the listener hash in an encoded Record; a string value cannot hold it
+// unescaped, so its first match is the field itself
+var listenerField = []byte(`"l":"`)
+
+// CountedListeners calls fn with the listener and end time of each record that ended before
+// to and completed a counted download, oldest first. It reads the end time from the key and
+// the listener from the encoded record, without decoding it, so it can pass over a year of
+// records in about a second. The listener bytes are valid only during the call.
+func (s *Bolt) CountedListeners(ctx context.Context, to time.Time, fn func(listener []byte, end time.Time) error) error {
+	return s.db.View(func(tx *bolt.Tx) error {
+		c := tx.Bucket(recordsBucket).Cursor()
+		last := recordKey(to, 0)
+		for k, v := c.First(); k != nil && string(k) < string(last); k, v = c.Next() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !bytes.Contains(v, countedMarker) {
+				continue
+			}
+			i := bytes.Index(v, listenerField)
+			if i < 0 {
+				continue
+			}
+			rest := v[i+len(listenerField):]
+			j := bytes.IndexByte(rest, '"')
+			if j < 0 || len(k) < 8 {
+				continue
+			}
+			end := time.Unix(0, int64(binary.BigEndian.Uint64(k[:8]))) //nolint:gosec // keys hold non-negative nanoseconds
+			if err := fn(rest[:j], end); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// FileDownloads calls fn for each record that completed a counted download of a file named
+// name, under any path and on any host, oldest first. Only the records whose encoding holds
+// the name are decoded.
+func (s *Bolt) FileDownloads(ctx context.Context, name string, fn func(Record) error) error {
+	quoted, err := json.Marshal(name)
+	if err != nil {
+		return fmt.Errorf("encode file name %q: %w", name, err)
+	}
+	marker := quoted[1 : len(quoted)-1] // the name as the encoded record spells it
+	return s.matching(ctx, time.Unix(0, 0), maxRecordTime, marker, func(r Record) error {
+		if !r.Counted || path.Base(r.File) != name {
+			return nil
+		}
+		return fn(r)
 	})
 }
 

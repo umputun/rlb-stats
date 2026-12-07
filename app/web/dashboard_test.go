@@ -644,10 +644,7 @@ func TestBuildHeatmapData(t *testing.T) {
 func TestTemplateParse(t *testing.T) {
 	templatesFS := os.DirFS("templates")
 
-	funcMap := template.FuncMap{
-		"list": func(args ...string) []string { return args },
-		"inc":  func(i int) int { return i + 1 },
-	}
+	funcMap := templateFuncs
 
 	tmpl, err := template.New("").Funcs(funcMap).ParseFS(templatesFS, "*.html", "partials/*.html")
 	require.NoError(t, err, "templates must parse without errors")
@@ -662,10 +659,7 @@ func TestTemplateParse(t *testing.T) {
 func TestTemplateRender(t *testing.T) {
 	templatesFS := os.DirFS("templates")
 
-	funcMap := template.FuncMap{
-		"list": func(args ...string) []string { return args },
-		"inc":  func(i int) int { return i + 1 },
-	}
+	funcMap := templateFuncs
 
 	tmpl, err := template.New("layout.html").Funcs(funcMap).ParseFS(templatesFS, "*.html", "partials/*.html")
 	require.NoError(t, err)

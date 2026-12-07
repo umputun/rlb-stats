@@ -145,6 +145,9 @@ func main() {
 		WebappDir:  opts.WebappDir,
 		GeoCredit:  geoCredit,
 	}
+	if opts.NginxLog != "" {
+		webServer.Records = storage // request records are kept in nginx tail mode only
+	}
 	if opts.NginxLog != "" && opts.StreamHost != "" {
 		webServer.Sessions, webServer.RecordsKeep = storage, keep
 	}

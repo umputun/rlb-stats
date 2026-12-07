@@ -233,9 +233,9 @@ func buildStreamChart(group []session) template.JS {
 		data = append(data, []int64{first.Add(time.Duration(m) * time.Minute).UnixMilli(), int64(open)})
 	}
 	opt := echartsStreamOption{
-		XAxis:   echartsAxis{Type: "time"},
-		YAxis:   echartsAxis{Type: "value", Name: "Listeners"},
-		Series:  []echartsStreamSeries{{Type: "line", Step: "end", Data: data, ShowSymbol: len(data) == 1}},
+		XAxis:   echartsAxis{Type: axisTime},
+		YAxis:   echartsAxis{Type: axisValue, Name: "Listeners"},
+		Series:  []echartsStreamSeries{{Type: seriesLine, Step: "end", Data: data, ShowSymbol: len(data) == 1}},
 		Tooltip: axisTooltip,
 		Grid:    chartGrid,
 	}

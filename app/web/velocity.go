@@ -38,6 +38,7 @@ type VelocityData struct {
 // EpisodeStat is one episode's downloads at fixed ages, counted from its first download
 type EpisodeStat struct {
 	Name     string
+	File     string // file name, which names the episode page
 	First    string // first download as RFC 3339 in UTC, for the <time> element
 	FirstLbl string // first download in the server's time zone
 	At24     int    // downloads in the first 24 hours; -1 when the episode is younger than that
@@ -223,9 +224,10 @@ func buildVelocityData(curves []episodeCurve, horizon string) VelocityData {
 			}
 			data = append(data, []float64{end, float64(total)})
 		}
-		series = append(series, echartsLine{Name: episodeName(ec.name), Type: "line", Data: data})
+		series = append(series, echartsLine{Name: episodeName(ec.name), Type: seriesLine, Data: data})
 		stats = append(stats, EpisodeStat{
 			Name:     episodeName(ec.name),
+			File:     path.Base(ec.name),
 			First:    ec.first.UTC().Format(time.RFC3339),
 			FirstLbl: ec.first.In(time.Local).Format("2006-01-02 15:04"),
 			At24:     ec.countAt(24),

@@ -810,7 +810,7 @@ func TestServerVelocity(t *testing.T) {
 	status, body := get("/fragment/dashboard?period=24h")
 	require.Equal(t, http.StatusOK, status)
 	assert.Contains(t, body, `<section id="velocity">`)
-	assert.Contains(t, body, "<td>rt_podcast935</td>")
+	assert.Contains(t, body, `<td><a href="/episode?file=rt_podcast935.mp3">rt_podcast935</a></td>`)
 	assert.Contains(t, body, "<td>50</td>", "24-hour count")
 	assert.Contains(t, body, "<td>57</td>", "48-hour count")
 	assert.NotContains(t, body, "<td>old</td>", "a file downloaded on the history's first day is not a release")

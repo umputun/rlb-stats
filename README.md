@@ -58,7 +58,8 @@ Server-side rendered using htmx 4, Pico CSS 2 and ECharts 6. Loads JS/CSS from `
 - Downloads histogram (ECharts bar chart) with selectable periods (1h, 12h, 24h, 10d, 30d, 90d, 1y, all). Bars are whole clock or calendar periods in the server's time zone (for example 15 minutes for 24h, a day for 90d, a week starting on Monday for 1y), about 120 per chart. A bar cut by an end of the period, the oldest one when it starts before the period and the newest one while it is in progress, counts only the downloads inside the period; such bars are faded in the chart and marked partial in the table. Beside the chart a table lists the same bars with downloads and bandwidth, newest first; rows shorter than a day are labelled in the viewer's time zone like the chart
 - Episodes since release: cumulative downloads of the eight newest episodes by hour since each one's first download, over 24 hours, 48 hours or 7 days, and a table of each episode's downloads at 24 hours, 48 hours and 7 days. An episode is a file first downloaded at least a day after the stored history begins whose downloads reach a fifth of the best release's over the same first hours, up to a day; this leaves out back-catalogue files and shows a new release within minutes
 - Live stream broadcasts: listeners connected over the latest broadcast, and peak, listeners and average listening time per broadcast (nginx tail mode with `--stream-host`)
-- Top files with download count
+- Top files with download count. Each file, like each episode in the chart above, links to its episode page
+- Episode page (`/episode?file=rt_podcast931.mp3`): one file name under every path and host it was downloaded from, with its downloads by day and their running total. In nginx tail mode it adds what the request records say: unique and returning listeners, apps, devices, countries and cities. A listener is a client IP with a user agent, so returning listeners read low: someone on a new network or in a new app counts as new. Downloads from before the request records, or older than `--records-keep`, count in the totals but not in the listener figures, and the page says how many downloads the figures cover
 - Every view counts all nodes (nginx vhosts, or RLB destinations) together. When the data has more than one node, a selector narrows the summary, histogram and peak hours to one node, and a per-node table with downloads and bandwidth appears at the bottom; with a single node neither is shown
 - Top countries (nginx tail mode, with `--geoip-db` or behind Cloudflare with `--nginx-cloudflare`), with a world map shading every country of the period by downloads in bands of 1-9, 10-99 and so on. The map is [Natural Earth](https://www.naturalearthdata.com)'s 1:110m countries (public domain), served from `app/web/static/world.json`; countries it has no shape of their own for, such as Singapore, are named under it
 - Top apps (nginx tail mode): downloads per podcast app, browser, library or bot, named from the User-Agent header by the OPAWG list, with each one's share; downloads whose agent the list does not know are shown as Unrecognised. Apps are counted with the minute counts from this version on, so a period reaching further back says how many of its downloads have an app
@@ -70,9 +71,12 @@ The UI is compiled into the binary, so no files are needed on disk. To alter it 
 rebuilding, put a copy of [app/web/templates](app/web/templates) and
 [app/web/static](app/web/static) into a directory and point `--webapp` at it, for example
 `docker run -v ./my-ui:/srv/webapp ...`, since the container's default is `/srv/webapp`.
-Each subdirectory is optional: static files fall back to the embedded copy one by one,
-and the templates are taken from the directory only if the whole set parses, since they
-reference each other. Symlinks leading out of the directory are not followed.
+Each subdirectory is optional, and both fall back to the embedded copy file by file: a
+template the directory lacks, such as a page added after it was copied, comes from the
+binary. Of the top-level templates, only the page names the binary has are read, so a saved
+copy beside them is ignored. If the directory's templates do not parse, all of them come from
+the binary.
+Symlinks leading out of the directory are not followed.
 
 ## RLB mode (legacy)
 

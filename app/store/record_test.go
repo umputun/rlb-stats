@@ -146,3 +146,56 @@ func TestBolt_Sessions(t *testing.T) {
 	}))
 	assert.Equal(t, []string{"a", "d"}, got, "stream sessions in the range only")
 }
+
+func TestBolt_CountedListeners(t *testing.T) {
+	s, err := NewBolt(filepath.Join(t.TempDir(), "stats.bd"))
+	require.NoError(t, err)
+	defer s.Close()
+	t0 := time.Date(2026, 12, 5, 20, 0, 0, 0, time.UTC)
+	recs := []Record{
+		{End: t0, Listener: "a", File: "/e.mp3", Counted: true},
+		{End: t0.Add(time.Minute), Listener: "b", File: "/e.mp3"},                                         // not a download
+		{End: t0.Add(2 * time.Minute), Listener: "c", File: `/"n":true "l":"x".mp3`},                      // marker texts in a path are escaped
+		{End: t0.Add(3 * time.Minute), Listener: "d", File: "/", Stream: true, Timed: true},               // a stream session
+		{End: t0.Add(4 * time.Minute), Listener: "e", File: `/x"l":"z.mp3`, Counted: true, App: `"l":"q`}, // listener after look-alikes
+		{End: t0.Add(time.Hour), Listener: "f", File: "/e.mp3", Counted: true},                            // at the end bound
+	}
+	require.NoError(t, s.SaveBatch(Batch{Records: recs}))
+
+	var got []string
+	require.NoError(t, s.CountedListeners(context.Background(), t0.Add(time.Hour), func(l []byte, end time.Time) error {
+		got = append(got, string(l)+"@"+end.UTC().Format("15:04"))
+		return nil
+	}))
+	assert.Equal(t, []string{"a@20:00", "e@20:04"}, got, "counted downloads before the bound, oldest first")
+}
+
+func TestBolt_FileDownloads(t *testing.T) {
+	s, err := NewBolt(filepath.Join(t.TempDir(), "stats.bd"))
+	require.NoError(t, err)
+	defer s.Close()
+	t0 := time.Date(2026, 12, 5, 20, 0, 0, 0, time.UTC)
+	recs := []Record{
+		{End: t0, Listener: "a", File: "/rt_podcast931.mp3", Host: "cdn.radio-t.com", Counted: true},
+		{End: t0.Add(time.Minute), Listener: "b", File: "/radio-t/media/rt_podcast931.mp3", Host: "archive.rucast.net", Counted: true},
+		{End: t0.Add(2 * time.Minute), Listener: "c", File: "/rt_podcast931.mp3"},                 // not a download
+		{End: t0.Add(3 * time.Minute), Listener: "d", File: "/rt_podcast9310.mp3", Counted: true}, // the name is only a prefix
+		{End: t0.Add(4 * time.Minute), Listener: "e", File: "/x/rt_podcast931.mp3.part", Counted: true},
+		{End: t0.Add(5 * time.Minute), Listener: "f", File: "/rt_podcast931.mp3/other.mp3", Counted: true}, // in a directory name
+		{End: t0.Add(400 * 24 * time.Hour), Listener: "g", File: "/rt_podcast931.mp3", Counted: true},
+		{End: t0.Add(6 * time.Minute), Listener: "h", File: "/a&b.mp3", Counted: true}, // encoded as a&b
+	}
+	require.NoError(t, s.SaveBatch(Batch{Records: recs}))
+
+	files := func(name string) []string {
+		var got []string
+		require.NoError(t, s.FileDownloads(context.Background(), name, func(r Record) error {
+			got = append(got, r.Listener)
+			return nil
+		}))
+		return got
+	}
+	assert.Equal(t, []string{"a", "b", "g"}, files("rt_podcast931.mp3"), "every path and host, all of history")
+	assert.Equal(t, []string{"h"}, files("a&b.mp3"), "a name the encoding escapes")
+	assert.Empty(t, files("missing.mp3"))
+}

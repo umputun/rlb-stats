@@ -86,6 +86,9 @@ type AppsData struct {
 	Downloads int // all downloads in the period
 }
 
+// unrecognisedApp names the downloads whose user agent the app list does not know
+const unrecognisedApp = "Unrecognised"
+
 // AppStats holds an app name with its download count, its share of the downloads with an
 // app, and its percent of the top app for the bar width
 type AppStats struct {
@@ -201,7 +204,7 @@ func computeTopApps(candles []store.Candle, limit int) AppsData {
 		func(key string, count, percent int) AppStats {
 			name := key
 			if key == store.UnknownApp {
-				name = "Unrecognised"
+				name = unrecognisedApp
 			}
 			return AppStats{Name: name, Count: count, Percent: percent,
 				Share: fmt.Sprintf("%.1f%%", float64(count)*100/float64(data.WithApp))}
@@ -343,8 +346,16 @@ func computeHeatmap(candles []store.Candle, node string) []HeatmapCell {
 // chartGrid, downloadsAxis and axisTooltip are shared by the dashboard's charts
 var (
 	chartGrid     = echartsGrid{Left: "10%", Right: "5%", Bottom: "15%"}
-	downloadsAxis = echartsAxis{Type: "value", Name: "Downloads"}
+	downloadsAxis = echartsAxis{Type: axisValue, Name: "Downloads"}
 	axisTooltip   = echartsTooltip{Trigger: "axis"}
+)
+
+// ECharts axis and series types the charts share
+const (
+	axisTime     = "time"
+	axisValue    = "value"
+	axisCategory = "category"
+	seriesLine   = "line"
 )
 
 // echartsBarOption is the ECharts option structure for a bar chart
@@ -579,7 +590,7 @@ func buildChartData(ctx context.Context, candles []store.Candle, step time.Durat
 	}
 
 	opt := echartsBarOption{
-		XAxis:   echartsAxis{Type: "time"},
+		XAxis:   echartsAxis{Type: axisTime},
 		YAxis:   downloadsAxis,
 		Series:  []echartsBar{{Type: "bar", Data: data}},
 		Tooltip: axisTooltip,
@@ -611,8 +622,8 @@ func buildHeatmapData(cells []HeatmapCell) template.JS {
 	}
 
 	opt := echartsHeatmapOption{
-		XAxis:     echartsCatAxis{Type: "category", Data: hours},
-		YAxis:     echartsCatAxis{Type: "category", Data: weekdays},
+		XAxis:     echartsCatAxis{Type: axisCategory, Data: hours},
+		YAxis:     echartsCatAxis{Type: axisCategory, Data: weekdays},
 		VisualMap: echartsVisualMap{Min: 0, Max: maxVal, Calculable: true},
 		Series:    []echartsHeatmap{{Type: "heatmap", Data: data}},
 		Tooltip:   echartsTooltip{Trigger: "item"},
