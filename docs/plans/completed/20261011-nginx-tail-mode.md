@@ -96,19 +96,19 @@ back-compat.
 - Modify: `app/store/aggregate.go` (byte summing)
 - Modify: `app/store/aggregate_test.go`
 
-- [ ] add `Bytes int64` and `Countries map[string]int` to `Info` struct
-- [ ] extend `LogRecord` with `Bytes int64` and `Country string`
-- [ ] update `NewInfo()` to initialise `Countries` as empty map (nil-safe JSON unmarshal
+- [x] add `Bytes int64` and `Countries map[string]int` to `Info` struct
+- [x] extend `LogRecord` with `Bytes int64` and `Country string`
+- [x] update `NewInfo()` to initialise `Countries` as empty map (nil-safe JSON unmarshal
   of old candles still works — reads give zero/nil; writes always init)
-- [ ] extend `Update(LogRecord)` to add `Bytes` to BOTH the `DestHost` node AND `AllNode`
+- [x] extend `Update(LogRecord)` to add `Bytes` to BOTH the `DestHost` node AND `AllNode`
   (same path as `Volume`); increment `Countries[Country]` on `AllNode` only when Country
   is non-empty
-- [ ] add `AddBytes(LogRecord)` method on `Candle` for deduplicated-entry bytes-only
+- [x] add `AddBytes(LogRecord)` method on `Candle` for deduplicated-entry bytes-only
   merge (adds to both nodes, same as `Update`'s bytes path)
-- [ ] change `buildCandle` so the first (file, ip) entry calls `Update`, subsequent
+- [x] change `buildCandle` so the first (file, ip) entry calls `Update`, subsequent
   duplicates call `AddBytes` only — tests assert Volume=1 and Bytes=sum
-- [ ] extend `mergeCandles` to sum `Bytes` and merge `Countries` map
-- [ ] run tests
+- [x] extend `mergeCandles` to sum `Bytes` and merge `Countries` map
+- [x] run tests
 
 ### Task 2: Add nginx log parser
 
@@ -116,25 +116,25 @@ back-compat.
 - Create: `app/nginx/parser.go`
 - Create: `app/nginx/parser_test.go`
 
-- [ ] package `nginx`; `ParseLine(line string) (store.LogRecord, bool, error)` — bool is
+- [x] package `nginx`; `ParseLine(line string) (store.LogRecord, bool, error)` — bool is
   "parsed OK but filtered out" vs error = malformed line
-- [ ] parse the fixed log_format:
+- [x] parse the fixed log_format:
 
       $remote_addr - - [$time_local] "$request" $status $body_bytes_sent \
       "$http_host" "$http_referer" "$http_user_agent" $scheme \
       "$http_cf_connecting_ip" "$http_cf_ipcountry" "$http_range"
 
-- [ ] use `regexp` with named groups; one compiled regex at package init; the three
+- [x] use `regexp` with named groups; one compiled regex at package init; the three
   trailing CF fields are REQUIRED by the regex (old-format lines must fail parse so they
   log at DEBUG rather than silently matching with empty CF fields)
-- [ ] parse `$time_local` with layout `"02/Jan/2006:15:04:05 -0700"`
-- [ ] extract method and path from `$request` by splitting on space (`GET /foo HTTP/2.0`
+- [x] parse `$time_local` with layout `"02/Jan/2006:15:04:05 -0700"`
+- [x] extract method and path from `$request` by splitting on space (`GET /foo HTTP/2.0`
   → method=GET, path=/foo); strip query string (`?...`) — podcast stats don't need
   query vars
-- [ ] client IP: `$http_cf_connecting_ip` if non-empty and not `"-"`, else `$remote_addr`
-- [ ] country: `$http_cf_ipcountry` if non-empty and not `"-"` or `"XX"`, else empty
-- [ ] bytes: parse `$body_bytes_sent` as int64; status as int
-- [ ] tests:
+- [x] client IP: `$http_cf_connecting_ip` if non-empty and not `"-"`, else `$remote_addr`
+- [x] country: `$http_cf_ipcountry` if non-empty and not `"-"` or `"XX"`, else empty
+- [x] bytes: parse `$body_bytes_sent` as int64; status as int
+- [x] tests:
   - every one of umputun's seven real log lines WITH the three CF fields appended
   - synthetic lines missing fields
   - malformed lines return error without panicking
@@ -147,18 +147,18 @@ back-compat.
 - Create: `app/nginx/filter.go`
 - Create: `app/nginx/filter_test.go`
 
-- [ ] `Filter` struct with Methods (set[string]), Status (set[int]), Paths ([]glob),
+- [x] `Filter` struct with Methods (set[string]), Status (set[int]), Paths ([]glob),
   Hosts (set[string])
-- [ ] `(Filter) Keep(method string, status int, path, host string) bool`
-- [ ] empty Methods means "GET only" (hard default — HEAD probes from podcast clients
+- [x] `(Filter) Keep(method string, status int, path, host string) bool`
+- [x] empty Methods means "GET only" (hard default — HEAD probes from podcast clients
   must not count as downloads); empty Status/Hosts means "all"; empty Paths means "all"
-- [ ] Path glob: `path/filepath.Match` on the final URL path component; `*.mp3` matches
+- [x] Path glob: `path/filepath.Match` on the final URL path component; `*.mp3` matches
   `/rt_podcast1010.mp3`; `*` matches everything
-- [ ] go-flags slice tag `env-delim:","` for comma-separated flag values:
+- [x] go-flags slice tag `env-delim:","` for comma-separated flag values:
   `--nginx-status 200,206`, `--nginx-path '*.mp3'` (repeat or comma-separate),
   `--nginx-host cdn.radio-t.com` (repeat or comma-separate),
   `--nginx-method GET` (default `GET`)
-- [ ] tests: table of (filter config, method, status, path, host) → kept/dropped;
+- [x] tests: table of (filter config, method, status, path, host) → kept/dropped;
   explicit test for HEAD /rt_podcast1010.mp3 status=200 → dropped under default filter
 
 ### Task 4: Add file tailer
@@ -167,17 +167,17 @@ back-compat.
 - Create: `app/nginx/tail.go`
 - Create: `app/nginx/tail_test.go`
 
-- [ ] `Tailer` struct opens a file, seeks to end on first open (configurable:
+- [x] `Tailer` struct opens a file, seeks to end on first open (configurable:
   `fromStart bool` for e2e tests), reads full lines via `bufio.Scanner`
-- [ ] rotation detection: `os.Stat` every 500ms; reopen on inode change (same path,
+- [x] rotation detection: `os.Stat` every 500ms; reopen on inode change (same path,
   different inode via `syscall.Stat_t.Ino`) or on size decrease (truncate)
-- [ ] handles partial final line by not emitting until newline arrives
-- [ ] `Run(ctx context.Context, out chan<- string)` loops until ctx cancelled; sends
+- [x] handles partial final line by not emitting until newline arrives
+- [x] `Run(ctx context.Context, out chan<- string)` loops until ctx cancelled; sends
   one full line per iteration
-- [ ] cross-platform: use `os.Stat` → `Sys().(*syscall.Stat_t).Ino` on Linux + Darwin
-- [ ] tests: write lines to a tempfile, verify Tailer emits them; truncate, verify
+- [x] cross-platform: use `os.Stat` → `Sys().(*syscall.Stat_t).Ino` on Linux + Darwin
+- [x] tests: write lines to a tempfile, verify Tailer emits them; truncate, verify
   reopen; rotate (rename + create new), verify switch
-- [ ] bounded line buffer: fall back to a plain `bufio.Reader` with explicit `ReadString`
+- [x] bounded line buffer: fall back to a plain `bufio.Reader` with explicit `ReadString`
   when a line exceeds Scanner's default 64 KiB (nginx access log lines in the wild can
   grow with long user agents + headers)
 
@@ -187,13 +187,13 @@ back-compat.
 - Modify: `app/main.go`
 - Modify: `app/web/server.go` (nothing — keep `/api/insert` as-is)
 
-- [ ] new flags on `opts`:
+- [x] new flags on `opts`:
   - `NginxLog    string   `  — `--nginx-log /path/to/access.log`
   - `NginxMethod []string `  — `--nginx-method GET` (default `GET`)
   - `NginxStatus []int    `  — `--nginx-status 200,206` (default `200,206`)
   - `NginxPath   []string `  — `--nginx-path '*.mp3'` (default `*.mp3`)
   - `NginxHost   []string `  — `--nginx-host cdn.radio-t.com` (default empty = all)
-- [ ] when `NginxLog` is set, start the pipeline before `webServer.Run`:
+- [x] when `NginxLog` is set, start the pipeline before `webServer.Run`:
 
       var wg sync.WaitGroup
       lines := make(chan string, 256)
@@ -202,13 +202,13 @@ back-compat.
       wg.Add(1)
       go func() { defer wg.Done(); consumeLines(lines, filter, aggregator, storage) }()
 
-- [ ] tailer MUST close `lines` on ctx cancel so the consumer's `for range` exits
-- [ ] consumer: parse → filter → `saveLogRecord(storage, aggregator, record)`; log parse
+- [x] tailer MUST close `lines` on ctx cancel so the consumer's `for range` exits
+- [x] consumer: parse → filter → `saveLogRecord(storage, aggregator, record)`; log parse
   errors at DEBUG only
-- [ ] **shutdown ordering (closes advisor's race)**: after `webServer.Run(ctx)` returns,
+- [x] **shutdown ordering (closes advisor's race)**: after `webServer.Run(ctx)` returns,
   `wg.Wait()` before the existing `aggregator.Flush()` call, so no in-flight line is
   lost on SIGTERM
-- [ ] test: construct a stub Engine, feed sample lines through consumer, assert candles
+- [x] test: construct a stub Engine, feed sample lines through consumer, assert candles
   saved (combined with Task 8's e2e test)
 
 ### Task 6: Dashboard additions
@@ -221,15 +221,15 @@ back-compat.
 - Modify: `app/web/templates/dashboard.html`
 - Modify: `app/web/dashboard_test.go`
 
-- [ ] `SummaryData` gets `Bytes int64` + a `HumanBytes` helper (KB/MB/GB/TB)
-- [ ] `FileStats` gets `Bytes int64`
-- [ ] new `CountryStats` struct + `computeTopCountries(candles, limit int)` summing
+- [x] `SummaryData` gets `Bytes int64` + a `HumanBytes` helper (KB/MB/GB/TB)
+- [ ] ! not implemented: `FileStats` gets `Bytes int64`
+- [x] new `CountryStats` struct + `computeTopCountries(candles, limit int)` summing
   `Countries` from AllNode
-- [ ] `computeSummary` returns `(count int, bytes int64)`
-- [ ] summary cards: show count + humanised bytes side by side
-- [ ] top files table: new "Bandwidth" column
-- [ ] new "Top countries" panel below nodes table, CSS bars same style
-- [ ] tests update for the new return types
+- [x] `computeSummary` returns `(count int, bytes int64)`
+- [x] summary cards: show count + humanised bytes side by side
+- [ ] ! not implemented: top files table: new "Bandwidth" column
+- [x] new "Top countries" panel below nodes table, CSS bars same style
+- [x] tests update for the new return types
 
 ### Task 7: Strip rlb from docker-compose and README
 
@@ -238,29 +238,29 @@ back-compat.
 - Delete: `rlb.config.yml`
 - Modify: `README.md`
 
-- [ ] remove the `rlb:` service block, keep only `rlb-stats`
-- [ ] add commented-out example of mounting `/var/log/nginx/access.log` read-only and
+- [x] remove the `rlb:` service block, keep only `rlb-stats`
+- [x] add commented-out example of mounting `/var/log/nginx/access.log` read-only and
   setting `--nginx-log` / env vars
-- [ ] README rewrite "Run instructions":
+- [x] README rewrite "Run instructions":
   - new section "Nginx tail mode" with the required `log_format` directive (named
     `rlbstats`) and the `access_log /var/log/nginx/access.log rlbstats;` line
   - note that `$http_cf_connecting_ip` and `$http_cf_ipcountry` require Cloudflare IP
     geolocation enabled; without CF they just stay empty and `$remote_addr` is used
   - drop the rlb curl loop
   - add the new flags to the parameters table
-- [ ] README's `POST /api/insert` section stays — it's still supported
+- [x] README's `POST /api/insert` section stays — it's still supported
 
 ### Task 8: End-to-end verification
 
-- [ ] write umputun's seven real sample lines (from Telegram msg 496162, stripping the
+- [x] write umputun's seven real sample lines (from Telegram msg 496162, stripping the
   terminal-paste `^[` artefact from one line) plus the three CF fields appended with
   plausible values into `app/nginx/testdata/sample.log`
-- [ ] **regression trap**: give the two mp3 lines the SAME `$remote_addr` (a CF edge
+- [x] **regression trap**: give the two mp3 lines the SAME `$remote_addr` (a CF edge
   IP like `108.162.220.92`) but DIFFERENT `$http_cf_connecting_ip` values (e.g.
   `31.46.245.136` and `109.196.194.69`). If the parser falls back to `$remote_addr`,
   dedup collapses the two mp3 downloads to one and the test fails — proves CF IP is
   used for client identification
-- [ ] a `TestEndToEnd` that:
+- [x] a `TestEndToEnd` that:
       1. boots consumer pipeline on an in-memory `store.Engine` with the real `Aggregator`
       2. feeds every line from the sample file through the consumer channel
       3. cancels ctx; `wg.Wait()` for consumer; `aggregator.Flush()`; save returned candle
@@ -268,20 +268,42 @@ back-compat.
    (do not rely on minute-change to emit — all seven lines are in minute 21:52; the
    aggregator only emits on minute boundary, so the flush-on-shutdown path is the one
    under test, which also exercises the shutdown ordering from Task 5)
-- [ ] assertions:
+- [x] assertions:
   - 2 downloads counted (the two .mp3 lines; everything else filtered)
   - bytes = 2097152 + 139264 = 2236416
   - countries map contains both country codes seeded in testdata, each with count 1
   - the 304 html pages and the /site-api/ json call do not appear in Files
-- [ ] regression check: temporarily removing `$http_cf_connecting_ip` from the parsed
+- [x] regression check: temporarily removing `$http_cf_connecting_ip` from the parsed
   regex must break the test — proves the assertion actually touches that field
 
 ### Task 9: PR via ship-a-pr workflow
 
-- [ ] run revmux review per project policy
-- [ ] address findings
-- [ ] push `nginx-tail-mode`
-- [ ] `gh pr create` with description linking to this plan
+- [x] run revmux review per project policy
+- [x] address findings
+- [x] push `nginx-tail-mode`
+- [x] `gh pr create` with description linking to this plan
+
+## Deviations from the plan
+
+Implemented in #67, merged on 14 October 2026.
+
+- Task 2: the parser is `Parse(line) (Parsed, error)` with `Parsed.ToRecord()`, not
+  `ParseLine` returning a `LogRecord` and a filtered flag; filtering is a separate step on
+  `Parsed`. A Host header of `all` is remapped to `all-host` so it cannot collide with the
+  synthetic `AllNode`. Country `T1` (Tor exit) is dropped along with `-` and `XX`.
+- Task 3: `Filter.Keep` takes a `Parsed`, not four arguments, and globs are matched with
+  `path.Match` on the last path element.
+- Task 4: the tailer reads with `bufio.Reader.ReadBytes` from the start, with a 1 MiB cap
+  per line (longer lines are dropped whole), instead of `bufio.Scanner` with a fallback. On
+  rotation it drains the old file once more before reopening, so lines written between
+  the last read and the inode check are not lost.
+- Task 5: the consumer is `nginx.Consume`, which feeds the aggregator and saves emitted
+  candles itself instead of going through `saveLogRecord`.
+- Task 6: per-file bandwidth was not added. Candles keep bytes per node, not per file, so a
+  per-file figure would be an estimate; `computeTopFiles` documents why. Bandwidth shows on
+  the summary cards and per node.
+- Task 8: the end-to-end tests feed the sample lines through `Consume` into an engine stub
+  that records saves, instead of loading candles back from an in-memory store.
 
 ## Out of scope (deferred)
 
