@@ -24,6 +24,7 @@ type DashboardData struct {
 	HeatmapJSON template.JS    // pre-built ECharts heatmap option
 	Period      string         // currently selected period
 	Velocity    VelocityData   // recent episodes' downloads since release, independent of the period
+	Stream      StreamData     // recent live stream broadcasts, independent of the period and node
 	Node        string         // selected node, empty for the aggregate of all nodes
 	NodeNames   []string       // nodes to offer in the selector; empty when the store has one node
 }
@@ -293,10 +294,11 @@ func computeHeatmap(candles []store.Candle, node string) []HeatmapCell {
 	return cells
 }
 
-// chartGrid and downloadsAxis are shared by the dashboard's charts
+// chartGrid, downloadsAxis and axisTooltip are shared by the dashboard's charts
 var (
 	chartGrid     = echartsGrid{Left: "10%", Right: "5%", Bottom: "15%"}
 	downloadsAxis = echartsAxis{Type: "value", Name: "Downloads"}
+	axisTooltip   = echartsTooltip{Trigger: "axis"}
 )
 
 // echartsBarOption is the ECharts option structure for a bar chart
@@ -534,7 +536,7 @@ func buildChartData(ctx context.Context, candles []store.Candle, step time.Durat
 		XAxis:   echartsAxis{Type: "time"},
 		YAxis:   downloadsAxis,
 		Series:  []echartsBar{{Type: "bar", Data: data}},
-		Tooltip: echartsTooltip{Trigger: "axis"},
+		Tooltip: axisTooltip,
 		Grid:    chartGrid,
 	}
 

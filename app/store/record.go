@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -36,6 +37,9 @@ type Record struct {
 	Country  string    `json:"c,omitempty"`
 	City     string    `json:"ci,omitempty"`
 	Counted  bool      `json:"n,omitempty"` // this request completed a counted download
+	// Stream marks a listening session of the live stream: not a download, and Duration is how
+	// long the listener stayed connected
+	Stream bool `json:"ls,omitempty"`
 	// WindowAge is how many milliseconds after its listener's counting window for the file
 	// opened this request ended, so a restart can rebuild the window from where it really started
 	WindowAge int64 `json:"wa,omitempty"`
@@ -115,6 +119,35 @@ func (s *Bolt) Records(ctx context.Context, from, to time.Time, fn func(Record) 
 			}
 			var r Record
 			if err := json.Unmarshal(v, &r); err != nil {
+				continue
+			}
+			if err := fn(r); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// streamMarker is how an encoded Record marks a stream session, so Sessions can skip the
+// other records without decoding them
+var streamMarker = []byte(`"ls":true`)
+
+// Sessions calls fn for each live stream session that ended in [from, to), oldest first. It
+// reads the same records as Records, decoding only the sessions, which are a small share of them.
+func (s *Bolt) Sessions(ctx context.Context, from, to time.Time, fn func(Record) error) error {
+	return s.db.View(func(tx *bolt.Tx) error {
+		c := tx.Bucket(recordsBucket).Cursor()
+		end := recordKey(to, 0)
+		for k, v := c.Seek(recordKey(from, 0)); k != nil && string(k) < string(end); k, v = c.Next() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !bytes.Contains(v, streamMarker) {
+				continue
+			}
+			var r Record
+			if err := json.Unmarshal(v, &r); err != nil || !r.Stream {
 				continue
 			}
 			if err := fn(r); err != nil {

@@ -70,7 +70,7 @@ func (c *Counter) Restore(r store.Record) {
 	if c.windows == nil {
 		c.windows = map[windowKey]*window{}
 	}
-	if r.Range == "bytes=0-1" {
+	if r.Range == "bytes=0-1" || r.Stream {
 		return
 	}
 	start := r.End.Add(-time.Duration(r.WindowAge) * time.Millisecond)

@@ -121,3 +121,25 @@ func TestBolt_PruneRecordsCutoffBefore1970(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, ok)
 }
+
+func TestBolt_Sessions(t *testing.T) {
+	s, err := NewBolt(filepath.Join(t.TempDir(), "stats.bd"))
+	require.NoError(t, err)
+	defer s.Close()
+	t0 := time.Date(2026, 12, 5, 20, 0, 0, 0, time.UTC)
+	recs := []Record{
+		{End: t0, Listener: "a", File: "/", Duration: 600_000, Timed: true, Stream: true},
+		{End: t0.Add(time.Minute), Listener: "b", File: "/e.mp3", Bytes: 1 << 20, Counted: true},
+		{End: t0.Add(2 * time.Minute), Listener: "c", File: `/"ls":true.mp3`}, // the marker text in a path is escaped, so it does not match
+		{End: t0.Add(3 * time.Minute), Listener: "d", File: "/", Duration: 60_000, Timed: true, Stream: true},
+		{End: t0.Add(2 * time.Hour), Listener: "e", File: "/", Stream: true}, // after the range
+	}
+	require.NoError(t, s.SaveBatch(Batch{Records: recs}))
+
+	var got []string
+	require.NoError(t, s.Sessions(context.Background(), t0, t0.Add(time.Hour), func(r Record) error {
+		got = append(got, r.Listener)
+		return nil
+	}))
+	assert.Equal(t, []string{"a", "d"}, got, "stream sessions in the range only")
+}

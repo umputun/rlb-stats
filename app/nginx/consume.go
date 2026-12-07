@@ -49,6 +49,9 @@ type Consumer struct {
 	// lookup would then locate its edge server. nil leaves the city empty and the country
 	// to Cloudflare.
 	Locate func(ip string) geo.Location
+	// Stream sets the live stream apart: its requests pass on method and status alone, are
+	// kept as records of listening sessions and are neither downloads nor in the minute counts
+	Stream Stream
 }
 
 // Run reads lines from in until it is closed, as a Tailer closes it on ctx cancel. Each line
@@ -73,11 +76,18 @@ func (c *Consumer) Run(in <-chan Line) {
 		c.Counter = &Counter{}
 	}
 	b := &batch{engine: c.Engine, logPath: c.LogPath}
-	var minute []store.Record // records of the minute the aggregator holds
+	var minute []store.Record // records of the minute the aggregator holds, and stream sessions read since
 	var prev Line             // the last line read; prev.End is where the line being read starts
+	held := false             // minute holds stream sessions, which wait for no candle of their own
+	unflushed := false        // a line arrived since the last flush, so a final flush has something to add
 	for line := range in {
-		rec, lr, ok := c.consumeLine(line.Text)
-		if ok {
+		unflushed = true
+		rec, lr, kind := c.consumeLine(line.Text)
+		if kind == streamLine {
+			// no candle of its own: the record goes out with the next save
+			minute, held = append(minute, rec), true
+		}
+		if kind == downloadLine {
 			if candle, emitted := c.Agg.Store(lr); emitted {
 				// the candle holds every line before this one, which starts the minute the
 				// aggregator holds now. Before the first line there is no position.
@@ -86,31 +96,43 @@ func (c *Consumer) Run(in <-chan Line) {
 				} else {
 					b.candles, b.records = append(b.candles, candle), append(b.records, minute...)
 				}
-				minute = nil
+				minute, held = nil, false
 			}
 			minute = append(minute, rec)
 		}
 		prev = line
+		if held && (len(in) == 0 || len(minute) >= maxBatch) {
+			// caught up, or a backlog stretch of sessions with no download to carry them: save the
+			// sessions with the partial minute the aggregator holds, which the store merges with
+			// the rest of that minute when it comes
+			b.flush(c.Agg, minute, prev)
+			minute, held, unflushed = nil, false, false
+		}
 		if len(b.candles) > 0 && (len(in) == 0 || len(b.candles) >= maxBatch) {
 			b.save()
 		}
 	}
-	// the tailer has stopped, so what the aggregator holds now covers every line read
-	if prev.End > 0 {
-		candle, ok := c.Agg.Flush()
-		pos := store.TailPosition{Inode: prev.Inode, Offset: prev.End, Head: prev.Head}
-		if ok {
-			b.add(candle, minute, pos)
-		} else {
-			b.pos, b.moved = pos, true
-		}
+	// the tailer has stopped, so what the aggregator holds now covers every line read. With no
+	// line since the last flush there is nothing to add, and saving the position alone again
+	// would move it past what a failed flush did not store
+	if prev.End > 0 && unflushed {
+		b.flush(c.Agg, minute, prev)
 	}
 	b.save()
 }
 
+// lineKind is what consumeLine made of a line
+type lineKind int
+
+const (
+	skippedLine  lineKind = iota // unparseable or filtered out
+	downloadLine                 // a request for a file, counted by the counting rule
+	streamLine                   // a live stream listening session, a record only
+)
+
 // consumeLine parses and filters one line, builds its request record and lets the counter
-// decide whether it makes a download
-func (c *Consumer) consumeLine(line string) (store.Record, store.LogRecord, bool) {
+// decide whether a download request makes a download
+func (c *Consumer) consumeLine(line string) (store.Record, store.LogRecord, lineKind) {
 	p, err := Parse(line)
 	if err != nil {
 		if errors.Is(err, ErrBadLine) {
@@ -118,13 +140,14 @@ func (c *Consumer) consumeLine(line string) (store.Record, store.LogRecord, bool
 		} else {
 			log.Printf("[DEBUG] parse error: %s", err)
 		}
-		return store.Record{}, store.LogRecord{}, false
+		return store.Record{}, store.LogRecord{}, skippedLine
 	}
 	if c.Cloudflare {
 		p = p.TrustCloudflare()
 	}
-	if !c.Filter.Keep(p) {
-		return store.Record{}, store.LogRecord{}, false
+	stream := c.Stream.matches(p)
+	if stream && !c.Filter.keepRequest(p) || !stream && !c.Filter.Keep(p) {
+		return store.Record{}, store.LogRecord{}, skippedLine
 	}
 	var city string
 	// behind Cloudflare without CF-Connecting-IP the client IP is the edge server's, so its
@@ -143,10 +166,14 @@ func (c *Consumer) consumeLine(line string) (store.Record, store.LogRecord, bool
 		a := c.Classify(p.UserAgent)
 		rec.App, rec.Kind, rec.Device = a.Name, string(a.Kind), a.Category
 	}
+	if stream {
+		rec.Stream = true
+		return rec, store.LogRecord{}, streamLine
+	}
 	rec.Counted = c.Counter.Count(&rec)
 	lr := p.ToRecord()
 	lr.Decided, lr.Counted = true, rec.Counted
-	return rec, lr, true
+	return rec, lr, downloadLine
 }
 
 // batch holds emitted candles and their records until they are saved, with the log
@@ -158,6 +185,18 @@ type batch struct {
 	records []store.Record
 	pos     store.TailPosition // position reached by the newest candle held
 	moved   bool               // pos changed since the last save
+}
+
+// flush adds what the aggregator holds and the records waiting with it, up to and including
+// line, and saves them; with nothing in the aggregator only the records and the position go
+func (b *batch) flush(agg Aggregator, records []store.Record, line Line) {
+	pos := store.TailPosition{Inode: line.Inode, Offset: line.End, Head: line.Head}
+	if candle, ok := agg.Flush(); ok {
+		b.add(candle, records, pos)
+	} else {
+		b.records, b.pos, b.moved = append(b.records, records...), pos, true
+	}
+	b.save()
 }
 
 func (b *batch) add(c store.Candle, records []store.Record, pos store.TailPosition) {

@@ -31,15 +31,17 @@ type LogAggregator interface {
 
 // Server is a web-server for rlb-stats REST API and UI
 type Server struct {
-	Engine     store.Engine
-	Aggregator LogAggregator
-	Port       int
-	Version    string
-	WebappDir  string           // optional directory with templates/ and static/ overriding the embedded UI
-	GeoCredit  geo.Credit       // attribution the GeoIP database's licence asks for, shown under Top Countries
-	address    string           // set only in tests
-	now        func() time.Time // set only in tests; time.Now when nil
-	templates  *template.Template
+	Engine      store.Engine
+	Aggregator  LogAggregator
+	Port        int
+	Version     string
+	WebappDir   string           // optional directory with templates/ and static/ overriding the embedded UI
+	GeoCredit   geo.Credit       // attribution the GeoIP database's licence asks for, shown under Top Countries
+	Sessions    SessionSource    // live stream sessions; nil leaves out the Live Stream section
+	RecordsKeep time.Duration    // how long request records are kept, 0 for ever; sessions older are gone
+	address     string           // set only in tests
+	now         func() time.Time // set only in tests; time.Now when nil
+	templates   *template.Template
 }
 
 // Run starts a web-server and blocks until ctx is cancelled, then shuts down gracefully.
@@ -358,11 +360,18 @@ func (s *Server) buildDashboardData(r *http.Request) (*DashboardData, error) {
 	}
 	chartJSON, chartRows := buildChartData(ctx, chartCandles, step, view, partialFrom, now, time.Local)
 	velocity := buildVelocityData(computeVelocity(allCandles, now, velocityEpisodes), horizon)
+	var stream StreamData
+	if s.Sessions != nil {
+		if stream, err = computeStream(ctx, s.Sessions, now, s.RecordsKeep); err != nil {
+			log.Printf("[WARN] can't read live stream sessions: %v", err)
+		}
+	}
 	data := &DashboardData{
 		Summaries:   summaries,
 		ChartJSON:   chartJSON,
 		ChartRows:   chartRows,
 		Velocity:    velocity,
+		Stream:      stream,
 		HeatmapJSON: buildHeatmapData(computeHeatmap(chartCandles, view)),
 		Period:      period,
 		Node:        node,

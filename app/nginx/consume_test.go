@@ -3,6 +3,7 @@ package nginx
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -413,4 +414,133 @@ func TestConsumeLocates(t *testing.T) {
 			assert.Equal(t, map[string]int{tc.wantCountry: 1}, countries, "the minute counts the download under its country")
 		})
 	}
+}
+
+func TestConsumeStream(t *testing.T) {
+	at := func(min, sec int) string {
+		return time.Date(2026, time.December, 5, 20, min, sec, 0, time.UTC).Format(timeLayout)
+	}
+	stream := func(min, sec int, ip string, seconds float64) string {
+		return fmt.Sprintf(`%s - - [%s] "GET / HTTP/1.1" 200 %d "stream.radio-t.com" "-" "AntennaPod/3.5.0" https "-" "-" "-" %.3f`,
+			ip, at(min, sec), int(seconds)*16000, seconds)
+	}
+	download := func(min, sec int, ip string) string {
+		return fmt.Sprintf(`%s - - [%s] "GET /rt_podcast1010.mp3 HTTP/2.0" 200 2097152 "cdn.radio-t.com" "-" "Overcast/3.0" https "-" "-" "-" 0.500`,
+			ip, at(min, sec))
+	}
+	// the download filters keep cdn mp3s only, as the compose example sets them
+	filter, err := NewFilter(nil, []int{200, 206}, []string{"*.mp3"}, []string{"cdn.radio-t.com"})
+	require.NoError(t, err)
+	newConsumer := func(engine Saver) *Consumer {
+		return &Consumer{Filter: filter, Agg: &store.Aggregator{}, Engine: engine, LogPath: "/var/log/access.log",
+			Counter: &Counter{MinBytes: 1}, Stream: Stream{Host: "stream.radio-t.com", Path: "/"}}
+	}
+
+	t.Run("a session is a record, not a download", func(t *testing.T) {
+		engine := &recordingEngine{}
+		newConsumer(engine).Run(lineChan(download(0, 10, "10.0.0.8"), stream(0, 20, "10.0.0.1", 3600), download(1, 5, "10.0.0.9")))
+
+		require.Len(t, engine.records, 3)
+		s := engine.records[1]
+		assert.True(t, s.Stream)
+		assert.False(t, s.Counted, "a session is never a download")
+		assert.Equal(t, "/", s.File)
+		assert.Equal(t, int64(3600_000), s.Duration)
+		assert.True(t, s.Timed)
+		for _, c := range engine.saved {
+			all := c.Nodes[store.AllNode]
+			assert.NotContains(t, all.Files, "/", "the stream is not a file")
+			_, ok := c.Nodes["stream.radio-t.com"]
+			assert.False(t, ok, "the stream host is not a node of the minute counts")
+		}
+		assert.Equal(t, 2, engine.saved[0].Nodes[store.AllNode].Volume+engine.saved[1].Nodes[store.AllNode].Volume,
+			"both downloads count, the session does not")
+	})
+
+	t.Run("sessions after the last download are saved when the input closes", func(t *testing.T) {
+		engine := &recordingEngine{}
+		lines := []string{stream(0, 20, "10.0.0.1", 600), stream(3, 0, "10.0.0.2", 1200)}
+		newConsumer(engine).Run(lineChan(lines...))
+		require.Len(t, engine.records, 2, "minutes with sessions only make no candle, and their records still go out")
+		assert.Empty(t, engine.saved)
+		require.NotEmpty(t, engine.positions)
+		assert.Equal(t, int64(len(lines[0])+1+len(lines[1])+1), engine.positions[len(engine.positions)-1].Offset,
+			"the position covers both lines")
+	})
+
+	t.Run("sessions are saved as soon as the input is drained, without waiting for a download", func(t *testing.T) {
+		engine := &recordingEngine{}
+		in := make(chan Line)
+		done := make(chan struct{})
+		go func() {
+			newConsumer(engine).Run(in)
+			close(done)
+		}()
+		in <- Line{Text: download(0, 10, "10.0.0.8"), Inode: 7, End: 100}
+		in <- Line{Text: stream(0, 20, "10.0.0.1", 600), Inode: 7, End: 200}
+		require.Eventually(t, func() bool {
+			engine.mu.Lock()
+			defer engine.mu.Unlock()
+			return len(engine.records) == 2
+		}, time.Second, 5*time.Millisecond, "both records stored while the log stays open")
+		engine.mu.Lock()
+		assert.Equal(t, int64(200), engine.positions[len(engine.positions)-1].Offset, "past the session's line")
+		engine.mu.Unlock()
+
+		in <- Line{Text: download(0, 40, "10.0.0.9"), Inode: 7, End: 300} // the rest of the same minute
+		close(in)
+		<-done
+		volume := 0
+		for _, c := range engine.saved {
+			volume += c.Nodes[store.AllNode].Volume
+		}
+		assert.Equal(t, 2, volume, "the minute saved in two parts still counts both downloads")
+	})
+
+	t.Run("a failed save is not followed by a position past it at shutdown", func(t *testing.T) {
+		engine := &recordingEngine{failMinute: time.Date(2026, time.December, 5, 20, 0, 0, 0, time.UTC)}
+		in := make(chan Line)
+		done := make(chan struct{})
+		go func() {
+			newConsumer(engine).Run(in)
+			close(done)
+		}()
+		in <- Line{Text: download(0, 10, "10.0.0.8"), Inode: 7, End: 100}
+		in <- Line{Text: stream(0, 20, "10.0.0.1", 600), Inode: 7, End: 200} // drained: the flush fails
+		require.Eventually(t, func() bool {
+			engine.mu.Lock()
+			defer engine.mu.Unlock()
+			return len(engine.batches) == 1
+		}, time.Second, 5*time.Millisecond)
+		close(in)
+		<-done
+		assert.Empty(t, engine.positions, "the next run reads both lines again")
+	})
+
+	t.Run("a backlog of sessions alone is saved in batches", func(t *testing.T) {
+		engine := &recordingEngine{}
+		lines := make([]string, 0, maxBatch+5)
+		for i := range maxBatch + 5 {
+			lines = append(lines, stream(i/60, i%60, fmt.Sprintf("10.1.%d.%d", i/250, i%250), 60))
+		}
+		newConsumer(engine).Run(lineChan(lines...))
+		require.Len(t, engine.records, maxBatch+5)
+		assert.Greater(t, len(engine.batches), 1, "the sessions did not wait for the end in one transaction")
+	})
+
+	t.Run("method and status still apply to the stream", func(t *testing.T) {
+		engine := &recordingEngine{}
+		head := strings.Replace(stream(0, 20, "10.0.0.1", 60), `"GET /`, `"HEAD /`, 1)
+		refused := strings.Replace(stream(0, 30, "10.0.0.2", 60), `HTTP/1.1" 200`, `HTTP/1.1" 403`, 1)
+		newConsumer(engine).Run(lineChan(head, refused))
+		assert.Empty(t, engine.records)
+	})
+
+	t.Run("without a stream host the request is filtered like any other", func(t *testing.T) {
+		engine := &recordingEngine{}
+		c := newConsumer(engine)
+		c.Stream = Stream{}
+		c.Run(lineChan(stream(0, 20, "10.0.0.1", 600)))
+		assert.Empty(t, engine.records)
+	})
 }

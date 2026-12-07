@@ -239,7 +239,7 @@ func buildVelocityData(curves []episodeCurve, horizon string) VelocityData {
 		YAxis:   downloadsAxis,
 		Legend:  echartsLegend{Type: "scroll", Top: 0},
 		Series:  series,
-		Tooltip: echartsTooltip{Trigger: "axis"},
+		Tooltip: axisTooltip,
 		Grid:    chartGrid,
 	}
 	b, err := json.Marshal(opt)

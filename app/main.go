@@ -40,6 +40,8 @@ type opts struct {
 	NginxHost      []string      `long:"nginx-host" env:"NGINX_HOST" env-delim:"," description:"nginx $http_host allowlist; empty = all hosts; comma-separated or repeated"`
 	NginxMinBytes  int64         `long:"nginx-min-bytes" env:"NGINX_MIN_BYTES" default:"1048576" description:"bytes one listener must receive of a file within 24 hours for a download"`
 	RecordsKeep    time.Duration `long:"records-keep" env:"RECORDS_KEEP" default:"9600h" description:"how long to keep per-request records, 0 for ever (minute counts are kept regardless)"`
+	StreamHost     string        `long:"stream-host" env:"STREAM_HOST" description:"nginx $http_host of the live stream; its requests are listening sessions, not downloads"`
+	StreamPath     string        `long:"stream-path" env:"STREAM_PATH" default:"/" description:"request path of the live stream on --stream-host"`
 	GeoIPDB        string        `long:"geoip-db" env:"GEOIP_DB" description:"MaxMind DB file (GeoLite2 or DB-IP Lite, country or city edition) to locate nginx clients by"`
 	NginxCF        bool          `long:"nginx-cloudflare" env:"NGINX_CLOUDFLARE" description:"take client IP and country from Cloudflare's headers; only for nginx reachable through Cloudflare alone"`
 	NginxFromStart bool          `long:"nginx-from-start" env:"NGINX_FROM_START" description:"with no saved read position for the log, read it from its beginning instead of its end"`
@@ -101,6 +103,10 @@ func main() {
 		if err != nil {
 			log.Fatalf("[ERROR] can't set up the nginx consumer: %v", err)
 		}
+		if opts.StreamHost != "" {
+			consumer.Stream = nginx.Stream{Host: opts.StreamHost, Path: opts.StreamPath}
+			log.Printf("[INFO] live stream at %s%s, kept as listening sessions", opts.StreamHost, opts.StreamPath)
+		}
 		// the first pass runs after the windows are restored from the records and before the
 		// consumer writes new ones
 		pruneRecords(storage, keep, true)
@@ -138,6 +144,9 @@ func main() {
 		Version:    revision,
 		WebappDir:  opts.WebappDir,
 		GeoCredit:  geoCredit,
+	}
+	if opts.NginxLog != "" && opts.StreamHost != "" {
+		webServer.Sessions, webServer.RecordsKeep = storage, keep
 	}
 	runErr := webServer.Run(ctx)
 	if runErr != nil {
