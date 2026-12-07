@@ -95,6 +95,42 @@ func TestServerDashboard(t *testing.T) {
 		assert.Contains(t, string(body), "initCharts")
 		assert.Contains(t, string(body), "htmx:after:settle")
 	})
+
+	t.Run("GET /static/charts.js for several ranges returns the whole file", func(t *testing.T) {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, goodServer.URL+"/static/charts.js", http.NoBody)
+		require.NoError(t, err)
+		req.Header.Set("Range", "bytes=0-1,5-8")
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, resp.Body.Close())
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, resp.StatusCode, "singleRange drops a Range header with several ranges")
+		assert.Contains(t, string(body), "initCharts")
+	})
+
+	t.Run("GET /favicon.ico for several ranges returns the whole file", func(t *testing.T) {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, goodServer.URL+"/favicon.ico", http.NoBody)
+		require.NoError(t, err)
+		req.Header.Set("Range", "bytes=0-1,5-8")
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+	})
+
+	t.Run("GET /static/charts.js for one range still returns the range", func(t *testing.T) {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, goodServer.URL+"/static/charts.js", http.NoBody)
+		require.NoError(t, err)
+		req.Header.Set("Range", "bytes=0-1")
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, resp.Body.Close())
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusPartialContent, resp.StatusCode)
+		assert.Equal(t, "//", string(body))
+	})
 }
 
 func TestServerDashboardBadEngine(t *testing.T) {
