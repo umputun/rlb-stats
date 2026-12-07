@@ -27,6 +27,7 @@ func TestSaveAndLoadLogEntryBolt(t *testing.T) {
 	savedCandle, err := s.Load(context.Background(), time.Unix(0, 0), time.Unix(0, 0).Add(time.Hour))
 	assert.Nil(t, err, "key found")
 	require.NotEqual(t, []Candle{}, savedCandle, "key found")
+	savedCandle[0].StartMinute = savedCandle[0].StartMinute.Local() // a machine running in UTC decodes the time in time.UTC
 	assert.EqualValues(t, testCandle, savedCandle[0], "matches loaded msg")
 
 	assert.Nil(t, os.Remove(file.Name()), "removed fine")

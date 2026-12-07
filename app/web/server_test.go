@@ -215,6 +215,9 @@ func TestServerAPI(t *testing.T) {
 				if err != nil {
 					require.NoError(t, err, "problem parsing response body: %s", string(body))
 				}
+				for j := range candles {
+					candles[j].StartMinute = candles[j].StartMinute.Local() // a machine running in UTC decodes the time in time.UTC
+				}
 				assert.Equal(t, x.candles, candles, i)
 			}
 			assert.Equal(t, x.responseCode, b.StatusCode, string(body))

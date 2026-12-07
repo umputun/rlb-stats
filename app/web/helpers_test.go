@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/umputun/rlb-stats/app/store"
 )
@@ -25,6 +26,8 @@ func TestLoadCandles(t *testing.T) {
 	// load non-empty results
 	result, err = loadCandles(ctx, e, time.Unix(0, 0), time.Unix(0, 0).Add(time.Minute), time.Nanosecond)
 	assert.Nil(t, err)
+	require.Len(t, result, 1)
+	result[0].StartMinute = result[0].StartMinute.Local() // a machine running in UTC decodes the time in time.UTC
 	assert.Equal(t, []store.Candle{storedCandle}, result)
 
 	badE, _ := startupEngine(t, true)
