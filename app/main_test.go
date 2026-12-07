@@ -121,3 +121,62 @@ func TestNewTailerFirstStartIgnoresOldRotations(t *testing.T) {
 		})
 	}
 }
+
+func TestListenerID(t *testing.T) {
+	id := listenerID([]byte("key one"))
+	a := id("1.2.3.4", "Overcast/3.0")
+	assert.Len(t, a, 16)
+	assert.Equal(t, a, id("1.2.3.4", "Overcast/3.0"), "stable")
+	assert.NotEqual(t, a, id("1.2.3.4", "AntennaPod/3.5"), "another app on the same IP is another listener")
+	assert.NotEqual(t, a, id("1.2.3.5", "Overcast/3.0"))
+	assert.NotEqual(t, a, listenerID([]byte("key two"))("1.2.3.4", "Overcast/3.0"), "depends on the key")
+	assert.NotContains(t, a, "1.2.3.4")
+	assert.NotEqual(t, id("1.2.3.4", "5Overcast"), id("1.2.3.45", "Overcast"), "the separator keeps IP and agent apart")
+}
+
+func TestPruneRecordsKeepsAtLeastTwoDays(t *testing.T) {
+	s, err := store.NewBolt(filepath.Join(t.TempDir(), "stats.bd"))
+	require.NoError(t, err)
+	defer s.Close()
+	now := time.Now()
+	require.NoError(t, s.SaveBatch(store.Batch{Records: []store.Record{
+		{End: now.Add(-72 * time.Hour), Listener: "old", File: "/e.mp3"},
+		{End: now.Add(-30 * time.Hour), Listener: "within two days", File: "/e.mp3"},
+		{End: now, Listener: "current", File: "/e.mp3"},
+	}}))
+	pruneRecords(s, recordsRetention(time.Hour), true)
+	var left []string
+	require.NoError(t, s.Records(context.Background(), now.Add(-100*time.Hour), now.Add(time.Minute), func(r store.Record) error {
+		left = append(left, r.Listener)
+		return nil
+	}))
+	assert.Equal(t, []string{"within two days", "current"}, left, "an hour is raised to two days, so a 30-hour-old record stays")
+}
+
+func TestPruneRecordsSparesTheNewestTwoDays(t *testing.T) {
+	// after an outage of a week, the newest records are older than the retention by wall clock
+	s, err := store.NewBolt(filepath.Join(t.TempDir(), "stats.bd"))
+	require.NoError(t, err)
+	defer s.Close()
+	now := time.Now()
+	require.NoError(t, s.SaveBatch(store.Batch{Records: []store.Record{
+		{End: now.Add(-10 * 24 * time.Hour), Listener: "old", File: "/e.mp3"},
+		{End: now.Add(-7*24*time.Hour - 36*time.Hour), Listener: "a day and a half before", File: "/e.mp3"},
+		{End: now.Add(-7 * 24 * time.Hour), Listener: "newest", File: "/e.mp3"},
+	}}))
+	pruneRecords(s, 48*time.Hour, true)
+	var left []string
+	require.NoError(t, s.Records(context.Background(), now.Add(-30*24*time.Hour), now, func(r store.Record) error {
+		left = append(left, r.Listener)
+		return nil
+	}))
+	assert.Equal(t, []string{"a day and a half before", "newest"}, left, "the two days before the newest record stay for the restore")
+
+	pruneRecords(s, 48*time.Hour, false)
+	left = nil
+	require.NoError(t, s.Records(context.Background(), now.Add(-30*24*time.Hour), now, func(r store.Record) error {
+		left = append(left, r.Listener)
+		return nil
+	}))
+	assert.Empty(t, left, "with nginx tailing off nothing is restored, so retention follows the clock")
+}

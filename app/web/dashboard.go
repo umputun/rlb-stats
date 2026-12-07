@@ -253,7 +253,9 @@ func computeNodeStats(candles []store.Candle) []NodeStats {
 		return nodes[i].Name < nodes[j].Name
 	})
 
-	if len(nodes) > 0 {
+	// a period can hold nodes with bandwidth and no download: requests that continue a counted
+	// download or stay below the threshold
+	if len(nodes) > 0 && nodes[0].Volume > 0 {
 		maxVol := nodes[0].Volume
 		for i := range nodes {
 			nodes[i].Percent = nodes[i].Volume * 100 / maxVol

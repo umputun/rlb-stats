@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/umputun/rlb-stats/app/store"
+	"github.com/umputun/rlb-stats/app/useragent"
 )
 
 // recordingEngine records what the consumer saves. A batch holding a candle for failMinute
@@ -18,14 +19,17 @@ import (
 type recordingEngine struct {
 	mu         sync.Mutex
 	saved      []store.Candle
-	batches    []int                // size of each SaveMany call, failed ones included
-	positions  []store.TailPosition // position of each successful SaveMany call with a log path
+	batches    []int                // candles in each SaveBatch call, failed ones included
+	positions  []store.TailPosition // position of each successful SaveBatch call with a log path
+	records    []store.Record       // records of every SaveBatch call
 	failMinute time.Time
 }
 
-func (r *recordingEngine) SaveMany(cs []store.Candle, logPath string, pos store.TailPosition) error {
+func (r *recordingEngine) SaveBatch(b store.Batch) error {
+	cs, logPath, pos := b.Candles, b.LogPath, b.Pos
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.records = append(r.records, b.Records...)
 	r.batches = append(r.batches, len(cs))
 	for _, c := range cs {
 		if !r.failMinute.IsZero() && c.StartMinute.Equal(r.failMinute) {
@@ -37,6 +41,12 @@ func (r *recordingEngine) SaveMany(cs []store.Candle, logPath string, pos store.
 		r.positions = append(r.positions, pos)
 	}
 	return nil
+}
+
+// consume runs a Consumer that counts a request of a byte or more as a download, with client
+// IPs as listener ids, so each test line counts unless a test repeats a listener and file
+func consume(in <-chan Line, filter Filter, agg Aggregator, engine Saver, logPath string) {
+	(&Consumer{Filter: filter, Agg: agg, Engine: engine, LogPath: logPath, Counter: &Counter{MinBytes: 1}}).Run(in)
 }
 
 // lineChan returns a closed channel holding texts as lines of one file (inode 7), with the
@@ -70,7 +80,7 @@ func TestConsumeFiltersAndSaves(t *testing.T) {
 	filter, err := NewFilter(nil, nil, nil, nil)
 	require.NoError(t, err)
 
-	Consume(in, filter, &store.Aggregator{}, engine, "")
+	consume(in, filter, &store.Aggregator{}, engine, "")
 
 	require.Len(t, engine.saved, 2)
 	c := engine.saved[0]
@@ -91,7 +101,7 @@ func TestConsumeDropsBadLines(t *testing.T) {
 	engine := &recordingEngine{}
 	filter, err := NewFilter(nil, nil, nil, nil)
 	require.NoError(t, err)
-	Consume(in, filter, &store.Aggregator{}, engine, "")
+	consume(in, filter, &store.Aggregator{}, engine, "")
 
 	require.Len(t, engine.saved, 2, "the bad line is skipped, the two good ones land in their minutes")
 	assert.Equal(t, 1, engine.saved[0].Nodes["all"].Volume)
@@ -109,7 +119,7 @@ func TestConsumeAppliesFilter(t *testing.T) {
 	engine := &recordingEngine{}
 	filter, err := NewFilter(nil, []int{200, 206}, []string{"*.mp3"}, nil)
 	require.NoError(t, err)
-	Consume(in, filter, &store.Aggregator{}, engine, "")
+	consume(in, filter, &store.Aggregator{}, engine, "")
 
 	require.Len(t, engine.saved, 2)
 	c := engine.saved[0]
@@ -126,7 +136,7 @@ func TestConsumeContinuesOnSaveError(t *testing.T) {
 	require.NoError(t, err)
 	done := make(chan struct{})
 	go func() {
-		Consume(in, filter, &store.Aggregator{}, engine, "/var/log/access.log")
+		consume(in, filter, &store.Aggregator{}, engine, "/var/log/access.log")
 		close(done)
 	}()
 	for i, m := range []int{52, 53, 54} {
@@ -156,12 +166,12 @@ func TestConsumeBatchesBacklog(t *testing.T) {
 			// every line is queued before Consume starts, as when the tailer reads an existing log
 			texts := make([]string, tc.minutes)
 			for m := range tc.minutes {
-				texts[m] = minuteLine(m, "10.0.0.1")
+				texts[m] = minuteLine(m, fmt.Sprintf("10.0.%d.%d", m/256, m%256)) // a listener per minute
 			}
 			engine := &recordingEngine{}
 			filter, err := NewFilter(nil, nil, nil, nil)
 			require.NoError(t, err)
-			Consume(lineChan(texts...), filter, &store.Aggregator{}, engine, "")
+			consume(lineChan(texts...), filter, &store.Aggregator{}, engine, "")
 
 			assert.Equal(t, tc.wantBatches, engine.batches)
 			require.Equal(t, tc.minutes, len(engine.saved))
@@ -181,7 +191,7 @@ func TestConsumeSavesEachCandleWhenCaughtUp(t *testing.T) {
 	require.NoError(t, err)
 	done := make(chan struct{})
 	go func() {
-		Consume(in, filter, &store.Aggregator{}, engine, "")
+		consume(in, filter, &store.Aggregator{}, engine, "")
 		close(done)
 	}()
 	for m := range 4 {
@@ -207,7 +217,7 @@ func TestConsumeSavesBacklogBeforeMoreLinesArrive(t *testing.T) {
 	require.NoError(t, err)
 	done := make(chan struct{})
 	go func() {
-		Consume(in, filter, &store.Aggregator{}, engine, "")
+		consume(in, filter, &store.Aggregator{}, engine, "")
 		close(done)
 	}()
 
@@ -240,7 +250,7 @@ func TestConsumeRecordsPosition(t *testing.T) {
 		require.NoError(t, err)
 		done := make(chan struct{})
 		go func() {
-			Consume(in, filter, &store.Aggregator{}, engine, "/var/log/access.log")
+			consume(in, filter, &store.Aggregator{}, engine, "/var/log/access.log")
 			close(done)
 		}()
 		for i, s := range texts {
@@ -259,7 +269,7 @@ func TestConsumeRecordsPosition(t *testing.T) {
 		engine := &recordingEngine{}
 		filter, err := NewFilter(nil, nil, []string{"*.mp3"}, nil)
 		require.NoError(t, err)
-		Consume(lineChan(texts[3]), filter, &store.Aggregator{}, engine, "/var/log/access.log")
+		consume(lineChan(texts[3]), filter, &store.Aggregator{}, engine, "/var/log/access.log")
 		assert.Empty(t, engine.saved)
 		assert.Equal(t, []store.TailPosition{{Inode: 7, Offset: int64(len(texts[3]) + 1)}},
 			engine.positions)
@@ -276,7 +286,7 @@ func TestConsumeNoPositionBeforeTheFirstLine(t *testing.T) {
 	in := make(chan Line)
 	done := make(chan struct{})
 	go func() {
-		Consume(in, filter, agg, engine, "/var/log/access.log")
+		consume(in, filter, agg, engine, "/var/log/access.log")
 		close(done)
 	}()
 	in <- Line{Text: minuteLine(0, "10.0.0.1"), Inode: 7, Head: "h", End: 10}
@@ -291,4 +301,53 @@ func TestConsumeNoPositionBeforeTheFirstLine(t *testing.T) {
 	close(in)
 	<-done
 	assert.Equal(t, []store.TailPosition{{Inode: 7, Offset: 10, Head: "h"}}, engine.positions, "the flush at the end records the line")
+}
+
+func TestConsumeRecords(t *testing.T) {
+	// two requests in minute 0, one in minute 1; records go out with the candle of their minute
+	ua := "Overcast/3.0 (+http://overcast.fm/; iOS podcast app)"
+	line := func(sec int, ip, rng string, bytes int) string {
+		ts := time.Date(2026, time.April, 26, 21, 0, 0, 0, time.UTC).Add(time.Duration(sec) * time.Second)
+		return fmt.Sprintf(`%s - - [%s] "GET /e.mp3 HTTP/2.0" 206 %d "cdn" "-" "%s" https "-" "DE" "%s" 1.250`,
+			ip, ts.Format(timeLayout), bytes, ua, rng)
+	}
+	in := make(chan Line)
+	engine := &recordingEngine{}
+	filter, err := NewFilter(nil, nil, nil, nil)
+	require.NoError(t, err)
+	c := &Consumer{Filter: filter, Agg: &store.Aggregator{}, Engine: engine, LogPath: "/var/log/access.log",
+		Counter:  &Counter{MinBytes: 1000},
+		Listener: func(ip, userAgent string) string { return "id:" + ip + ":" + userAgent[:8] },
+		Classify: func(string) useragent.Agent {
+			return useragent.Agent{Name: "Overcast", Kind: useragent.App, Category: "mobile"}
+		},
+	}
+	done := make(chan struct{})
+	go func() { c.Run(in); close(done) }()
+	in <- Line{Text: line(5, "10.0.0.1", "bytes=0-1", 2), Inode: 7, End: 1}
+	in <- Line{Text: line(20, "10.0.0.1", "bytes=0-", 4000), Inode: 7, End: 2}
+	in <- Line{Text: line(70, "10.0.0.1", "bytes=4000-", 4000), Inode: 7, End: 3}
+	require.Eventually(t, func() bool {
+		engine.mu.Lock()
+		defer engine.mu.Unlock()
+		return len(engine.records) == 2
+	}, time.Second, 10*time.Millisecond, "minute 0's records saved with its candle, minute 1's still held")
+	close(in)
+	<-done
+
+	require.Len(t, engine.records, 3)
+	r := engine.records[1]
+	assert.True(t, r.End.Equal(time.Date(2026, time.April, 26, 21, 0, 20, 0, time.UTC)), "end %s", r.End)
+	r.End = time.Time{}
+	assert.Equal(t, store.Record{Duration: 1250, Timed: true,
+		File: "/e.mp3", Host: "cdn", Status: 206, Bytes: 4000, Range: "bytes=0-", Listener: "id:10.0.0.1:Overcast",
+		App: "Overcast", Kind: "app", Device: "mobile", Country: "DE", Counted: true}, r)
+	assert.False(t, engine.records[0].Counted, "a probe is recorded, never counted")
+	assert.False(t, engine.records[2].Counted, "the listener's window already counted")
+	require.Len(t, engine.saved, 2)
+	assert.Equal(t, 1, engine.saved[0].Nodes["all"].Volume)
+	assert.Equal(t, int64(4002), engine.saved[0].Nodes["all"].Bytes, "every request's bytes, the probe's too")
+	assert.Equal(t, 0, engine.saved[1].Nodes["all"].Volume)
+	assert.Equal(t, int64(4000), engine.saved[1].Nodes["all"].Bytes)
+	assert.Equal(t, []store.TailPosition{{Inode: 7, Offset: 2}, {Inode: 7, Offset: 3}}, engine.positions)
 }

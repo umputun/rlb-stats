@@ -1,0 +1,123 @@
+package store
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestBolt_Records(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "stats.bd")
+	s, err := NewBolt(dbPath)
+	require.NoError(t, err)
+	t0 := time.Date(2026, 12, 5, 21, 0, 0, 0, time.UTC)
+	c := NewCandle()
+	c.StartMinute = t0
+	c.Nodes[AllNode] = Info{Volume: 1}
+
+	_, ok, err := s.LastRecordEnd()
+	require.NoError(t, err)
+	assert.False(t, ok, "no records yet")
+
+	recs := []Record{
+		{End: t0.Add(2 * time.Minute), Listener: "b", File: "/e.mp3", Bytes: 2},
+		{End: t0, Listener: "a", File: "/e.mp3", Bytes: 1, Counted: true, App: "Overcast"},
+		{End: t0, Listener: "c", File: "/e.mp3", Bytes: 3}, // the same nanosecond as a
+	}
+	require.NoError(t, s.SaveBatch(Batch{Candles: []Candle{c}, Records: recs, LogPath: "/var/log/a.log", Pos: TailPosition{Offset: 9}}))
+	require.NoError(t, s.Close())
+
+	s, err = NewBolt(dbPath)
+	require.NoError(t, err)
+	defer s.Close()
+	var got []Record
+	require.NoError(t, s.Records(context.Background(), t0, t0.Add(time.Hour), func(r Record) error {
+		got = append(got, r)
+		return nil
+	}))
+	require.Len(t, got, 3)
+	assert.Equal(t, []string{"a", "c", "b"}, []string{got[0].Listener, got[1].Listener, got[2].Listener}, "oldest first")
+	assert.True(t, got[0].Counted)
+	assert.Equal(t, "Overcast", got[0].App)
+
+	got = nil
+	require.NoError(t, s.Records(context.Background(), t0.Add(time.Minute), t0.Add(time.Hour), func(r Record) error {
+		got = append(got, r)
+		return nil
+	}))
+	assert.Len(t, got, 1, "from is inclusive, earlier records are left out")
+
+	last, ok, err := s.LastRecordEnd()
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.True(t, last.Equal(t0.Add(2*time.Minute)))
+
+	pos, ok, err := s.TailPosition("/var/log/a.log")
+	require.NoError(t, err)
+	assert.True(t, ok, "the position is saved in the same batch")
+	assert.Equal(t, int64(9), pos.Offset)
+	loaded, err := s.Load(context.Background(), t0, t0.Add(time.Hour))
+	require.NoError(t, err)
+	assert.Len(t, loaded, 1)
+}
+
+func TestBolt_PruneRecords(t *testing.T) {
+	s, err := NewBolt(filepath.Join(t.TempDir(), "stats.bd"))
+	require.NoError(t, err)
+	defer s.Close()
+	t0 := time.Date(2026, 12, 5, 21, 0, 0, 0, time.UTC)
+	var recs []Record
+	for i := range 25000 {
+		recs = append(recs, Record{End: t0.Add(time.Duration(i) * time.Second), Listener: "x", File: "/e.mp3"})
+	}
+	require.NoError(t, s.SaveBatch(Batch{Records: recs}))
+
+	n, err := s.PruneRecords(t0.Add(20000 * time.Second))
+	require.NoError(t, err)
+	assert.Equal(t, 20000, n, "deleted in chunks across transactions")
+	left := 0
+	require.NoError(t, s.Records(context.Background(), t0, t0.Add(48*time.Hour), func(Record) error { left++; return nil }))
+	assert.Equal(t, 5000, left)
+}
+
+func TestBolt_ListenerKey(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "stats.bd")
+	s, err := NewBolt(dbPath)
+	require.NoError(t, err)
+	k1, err := s.ListenerKey()
+	require.NoError(t, err)
+	assert.Len(t, k1, 32)
+	require.NoError(t, s.Close())
+
+	s, err = NewBolt(dbPath)
+	require.NoError(t, err)
+	defer s.Close()
+	k2, err := s.ListenerKey()
+	require.NoError(t, err)
+	assert.Equal(t, k1, k2, "the key survives a restart, so listener ids stay stable")
+
+	other, err := NewBolt(filepath.Join(t.TempDir(), "other.bd"))
+	require.NoError(t, err)
+	defer other.Close()
+	k3, err := other.ListenerKey()
+	require.NoError(t, err)
+	assert.NotEqual(t, k1, k3, "each store generates its own")
+}
+
+func TestBolt_PruneRecordsCutoffBefore1970(t *testing.T) {
+	s, err := NewBolt(filepath.Join(t.TempDir(), "stats.bd"))
+	require.NoError(t, err)
+	defer s.Close()
+	require.NoError(t, s.SaveBatch(Batch{Records: []Record{{End: time.Now(), Listener: "x", File: "/e.mp3"}}}))
+	// --records-keep of a century puts the cutoff before 1970
+	n, err := s.PruneRecords(time.Now().Add(-100 * 365 * 24 * time.Hour))
+	require.NoError(t, err)
+	assert.Zero(t, n, "today's record is not older than 1927")
+	_, ok, err := s.LastRecordEnd()
+	require.NoError(t, err)
+	assert.True(t, ok)
+}
