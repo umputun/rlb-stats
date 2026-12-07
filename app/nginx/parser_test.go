@@ -2,6 +2,7 @@ package nginx
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -75,8 +76,8 @@ func TestParseAllRealLines(t *testing.T) {
 			assert.Equal(t, tc.wantStatus, got.Status)
 			assert.Equal(t, tc.wantPath, got.Path)
 			assert.Equal(t, tc.wantHost, got.Host)
-			assert.Equal(t, tc.wantIP, got.ClientIP)
-			assert.Equal(t, tc.wantCountry, got.Country)
+			assert.Equal(t, tc.wantIP, got.TrustCloudflare().ClientIP)
+			assert.Equal(t, tc.wantCountry, got.TrustCloudflare().Country)
 			assert.Equal(t, tc.wantBytes, got.Bytes)
 			assert.Equal(t, 2026, got.Date.Year())
 			assert.Equal(t, time.April, got.Date.Month())
@@ -122,21 +123,21 @@ func TestParseEdgeCases(t *testing.T) {
 			name: "cf_connecting_ip empty falls back to remote_addr",
 			line: `10.0.0.1 - - [26/Apr/2026:21:52:30 +0000] "GET /a.mp3 HTTP/2.0" 200 100 "cdn" "-" "x" https "" "-" "-"`,
 			check: func(t *testing.T, p Parsed) {
-				assert.Equal(t, "10.0.0.1", p.ClientIP, "empty CF IP must fall back to remote")
+				assert.Equal(t, "10.0.0.1", p.TrustCloudflare().ClientIP, "empty CF IP must fall back to remote")
 			},
 		},
 		{
 			name: "cf_connecting_ip dash falls back to remote_addr",
 			line: `10.0.0.1 - - [26/Apr/2026:21:52:30 +0000] "GET /a.mp3 HTTP/2.0" 200 100 "cdn" "-" "x" https "-" "-" "-"`,
 			check: func(t *testing.T, p Parsed) {
-				assert.Equal(t, "10.0.0.1", p.ClientIP)
+				assert.Equal(t, "10.0.0.1", p.TrustCloudflare().ClientIP)
 			},
 		},
 		{
 			name: "cf_ipcountry XX collapses to empty",
 			line: `10.0.0.1 - - [26/Apr/2026:21:52:30 +0000] "GET /a.mp3 HTTP/2.0" 200 100 "cdn" "-" "x" https "-" "XX" "-"`,
 			check: func(t *testing.T, p Parsed) {
-				assert.Equal(t, "", p.Country, "XX must not pollute the top-countries panel")
+				assert.Equal(t, "", p.TrustCloudflare().Country, "XX must not pollute the top-countries panel")
 			},
 		},
 		{
@@ -255,8 +256,8 @@ func TestParseFormatV2(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p, err := Parse(tc.line)
 			require.NoError(t, err)
-			assert.Equal(t, "31.46.245.136", p.ClientIP)
-			assert.Equal(t, "CH", p.Country)
+			assert.Equal(t, "31.46.245.136", p.TrustCloudflare().ClientIP)
+			assert.Equal(t, "CH", p.TrustCloudflare().Country)
 			assert.Equal(t, int64(2097152), p.Bytes)
 			assert.Equal(t, `Podcasts/4025.510.6 CFNetwork/3860.500.112 "x"`, p.UserAgent, "nginx's \\x22 escapes decoded")
 			assert.Equal(t, "bytes=0-2097151", p.Range)
@@ -303,14 +304,14 @@ func TestLogFormatsParse(t *testing.T) {
 
 	p, err := Parse(fill(LogFormat))
 	require.NoError(t, err)
-	assert.Equal(t, Parsed{Method: "GET", Status: 206, Path: "/a.mp3", Host: "cdn", ClientIP: "1.2.3.4", Country: "DE",
-		UserAgent: values["$http_user_agent"], Range: "bytes=0-99", Bytes: 100, Date: p.Date,
-		Timed: true, Duration: 1500 * time.Millisecond}, p)
+	assert.Equal(t, Parsed{Method: "GET", Status: 206, Path: "/a.mp3", Host: "cdn", ClientIP: values["$remote_addr"],
+		CFConnectingIP: "1.2.3.4", CFCountry: "DE", UserAgent: values["$http_user_agent"], Range: "bytes=0-99", Bytes: 100,
+		Date: p.Date, Timed: true, Duration: 1500 * time.Millisecond}, p)
 
 	p, err = Parse(fill(LogFormatV1))
 	require.NoError(t, err)
 	assert.False(t, p.Timed)
-	assert.Equal(t, "DE", p.Country)
+	assert.Equal(t, "DE", p.CFCountry)
 }
 
 func TestUnescape(t *testing.T) {
@@ -342,4 +343,29 @@ func TestReadmeLogFormat(t *testing.T) {
 		joined.Write(part[1])
 	}
 	assert.Equal(t, LogFormat, joined.String())
+}
+
+func TestParsedTrustCloudflare(t *testing.T) {
+	line := `10.0.0.1 - - [26/Apr/2026:21:52:30 +0000] "GET /a.mp3 HTTP/2.0" 200 100 "cdn" "-" "x" https "%s" "%s" "-"`
+	tests := []struct {
+		name, cfIP, cfCountry           string
+		wantIP, wantCountry             string // without TrustCloudflare
+		wantTrustedIP, wantTrustedCount string
+	}{
+		{name: "headers set", cfIP: "31.46.245.136", cfCountry: "DE",
+			wantIP: "10.0.0.1", wantTrustedIP: "31.46.245.136", wantTrustedCount: "DE"},
+		{name: "headers dashed", cfIP: "-", cfCountry: "-", wantIP: "10.0.0.1", wantTrustedIP: "10.0.0.1"},
+		{name: "headers empty", wantIP: "10.0.0.1", wantTrustedIP: "10.0.0.1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := Parse(fmt.Sprintf(line, tc.cfIP, tc.cfCountry))
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantIP, p.ClientIP, "the header is ignored unless trusted")
+			assert.Empty(t, p.Country, "no country unless trusted")
+			trusted := p.TrustCloudflare()
+			assert.Equal(t, tc.wantTrustedIP, trusted.ClientIP)
+			assert.Equal(t, tc.wantTrustedCount, trusted.Country)
+		})
+	}
 }

@@ -959,3 +959,11 @@ func TestCountryName(t *testing.T) {
 	}
 	assert.Greater(t, len(countryNames), 240, "every ISO 3166-1 country is named")
 }
+
+func TestComputeNodeStatsBandwidthOnly(t *testing.T) {
+	// a quiet hour with only continuing playback: bytes, no counted download
+	candles := []store.Candle{{Nodes: map[string]store.Info{"all": {Bytes: 500_000}, "cdn": {Bytes: 500_000}}}}
+	nodes := computeNodeStats(candles)
+	require.Len(t, nodes, 1)
+	assert.Equal(t, NodeStats{Name: "cdn", Bytes: 500_000, HumanBytes: "488.28 KB"}, nodes[0])
+}

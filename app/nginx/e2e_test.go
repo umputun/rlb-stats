@@ -29,10 +29,10 @@ func (e *collectingEngine) Save(c store.Candle) error {
 	return nil
 }
 
-func (e *collectingEngine) SaveMany(cs []store.Candle, _ string, _ store.TailPosition) error {
+func (e *collectingEngine) SaveBatch(b store.Batch) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.saved = append(e.saved, cs...)
+	e.saved = append(e.saved, b.Candles...)
 	return nil
 }
 
@@ -71,7 +71,7 @@ func TestEndToEndUmputunSample(t *testing.T) {
 
 	agg := &store.Aggregator{}
 	engine := &collectingEngine{}
-	Consume(lines, filter, agg, engine, "")
+	consumeCF(lines, filter, agg, engine)
 
 	// all seven lines are in minute 21:52; the aggregator only emits a candle on minute
 	// change, so the candle comes out when Consume flushes the aggregator after its input
@@ -133,7 +133,7 @@ func TestEndToEndRegressionDedupUsesCFIP(t *testing.T) {
 	require.NoError(t, err)
 	agg := &store.Aggregator{}
 	engine := &collectingEngine{}
-	Consume(lines, filter, agg, engine, "")
+	consumeCF(lines, filter, agg, engine)
 
 	require.Len(t, engine.saved, 1, "the minute is saved when Consume flushes the aggregator")
 	c := engine.saved[0]
@@ -142,11 +142,31 @@ func TestEndToEndRegressionDedupUsesCFIP(t *testing.T) {
 			"if this collapsed to 1 the parser is using remote_addr instead of cf_connecting_ip")
 }
 
+// TestEndToEndIgnoresCloudflareHeadersByDefault sends one client's two requests with forged
+// CF-Connecting-IP and CF-IPCountry straight to nginx: without Consumer.Cloudflare they
+// are one listener's download from $remote_addr, with no country.
+func TestEndToEndIgnoresCloudflareHeadersByDefault(t *testing.T) {
+	line := `203.0.113.7 - - [26/Apr/2026:21:52:%02d +0000] "GET /rt_podcast1010.mp3 HTTP/2.0" 200 2097152 "cdn.radio-t.com" "-" "Overcast/3.0" https "%s" "%s" "-"`
+	lines := lineChan(fmt.Sprintf(line, 1, "198.51.100.1", "DE"), fmt.Sprintf(line, 2, "198.51.100.2", "PL"))
+
+	filter, err := NewFilter(nil, []int{200, 206}, []string{"*.mp3"}, nil)
+	require.NoError(t, err)
+	engine := &collectingEngine{}
+	consume(lines, filter, &store.Aggregator{}, engine, "")
+
+	require.Len(t, engine.saved, 1)
+	all := engine.saved[0].Nodes[store.AllNode]
+	assert.Equal(t, 1, all.Volume, "forged client IPs must not split one listener into two")
+	assert.Empty(t, all.Countries, "a forged country must not be recorded")
+}
+
 // TestEndToEndRestartResumes runs tailer, consumer and bolt store, stops them, appends to
-// the log while they are down and starts them again from the saved position, as main.go
-// does. Every line must be counted exactly once: without the saved position the second run
-// would either skip the lines written while it was down (start at the end) or count the
-// first run's lines again (start at the beginning).
+// the log while they are down and starts them again from the saved position with the counting
+// windows restored, as main.go does. The same two listeners download the file every minute,
+// so the 24-hour rule counts each once in all, and every minute's bytes are counted once:
+// without the saved position the second run would skip the lines written while it was down
+// or read the first run's lines again, and without the restored windows it would count both
+// listeners a second time.
 func TestEndToEndRestartResumes(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "access.log")
@@ -172,11 +192,15 @@ func TestEndToEndRestartResumes(t *testing.T) {
 		if pos, ok, perr := engine.TailPosition(logPath); perr == nil && ok {
 			tl.Start = &pos
 		}
+		counter := &Counter{MinBytes: 150} // each listener's two minutes add up to a download
+		_, err = RestoreCounter(context.Background(), engine, counter)
+		require.NoError(t, err)
+		c := &Consumer{Filter: filter, Agg: &store.Aggregator{}, Engine: engine, LogPath: logPath, Counter: counter}
 		ctx, cancel := context.WithCancel(context.Background())
 		lines := make(chan Line, 16)
 		var wg sync.WaitGroup
 		wg.Go(func() { tl.Run(ctx, lines) })
-		wg.Go(func() { Consume(lines, filter, &store.Aggregator{}, engine, logPath) })
+		wg.Go(func() { c.Run(lines) })
 		want := time.Date(2026, time.April, 26, 21, wantMinute, 0, 0, time.UTC)
 		require.Eventually(t, func() bool {
 			_, newest, terr := engine.TimeRange(context.Background())
@@ -196,11 +220,19 @@ func TestEndToEndRestartResumes(t *testing.T) {
 	engine, err := store.NewBolt(dbPath)
 	require.NoError(t, err)
 	defer engine.Close()
-	candles, err := engine.Load(context.Background(), time.Date(2026, time.April, 26, 0, 0, 0, 0, time.UTC),
-		time.Date(2026, time.April, 27, 0, 0, 0, 0, time.UTC))
+	from, to := time.Date(2026, time.April, 26, 0, 0, 0, 0, time.UTC), time.Date(2026, time.April, 27, 0, 0, 0, 0, time.UTC)
+	candles, err := engine.Load(context.Background(), from, to)
 	require.NoError(t, err)
 	require.Len(t, candles, 6)
+	volume := 0
 	for m, c := range candles {
-		assert.Equal(t, 2, c.Nodes[store.AllNode].Volume, "minute %d counted exactly once", m)
+		volume += c.Nodes[store.AllNode].Volume
+		assert.Equal(t, int64(200), c.Nodes[store.AllNode].Bytes, "minute %d: both lines' bytes, once", m)
 	}
+	assert.Equal(t, 2, volume, "each of the two listeners counted once")
+	assert.Equal(t, 2, candles[1].Nodes[store.AllNode].Volume, "counted when their bytes reached 150, in minute 1")
+
+	records := 0
+	require.NoError(t, engine.Records(context.Background(), from, to, func(store.Record) error { records++; return nil }))
+	assert.Equal(t, 12, records, "one record per line, none twice")
 }

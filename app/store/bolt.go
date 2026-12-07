@@ -29,7 +29,7 @@ func NewBolt(dbFile string) (*Bolt, error) {
 		return nil, err
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, name := range [][]byte{bucket, tailBucket} {
+		for _, name := range [][]byte{bucket, tailBucket, recordsBucket, metaBucket} {
 			if _, e := tx.CreateBucketIfNotExists(name); e != nil {
 				return e
 			}
@@ -54,40 +54,9 @@ func (s *Bolt) Save(candle Candle) (err error) {
 	return s.SaveMany([]Candle{candle}, "", TailPosition{})
 }
 
-// SaveMany stores candles in one transaction, so a backlog of minutes costs one disk sync
-// instead of one per minute. Each candle is merged as Save does. With a non-empty logPath
-// the same transaction records pos as how far that log has been counted, so the position
-// and the counts never disagree after a crash. An error before the commit stores nothing;
-// an error from the commit's final sync may leave everything stored, so a caller must not
-// save the same candles again.
+// SaveMany stores candles and, with a non-empty logPath, the read position, as SaveBatch does
 func (s *Bolt) SaveMany(candles []Candle, logPath string, pos TailPosition) error {
-	if len(candles) == 0 && logPath == "" {
-		return nil
-	}
-	err := s.db.Update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucket)
-		for _, candle := range candles {
-			if err := putCandle(b, candle); err != nil {
-				return err
-			}
-		}
-		if logPath == "" {
-			return nil
-		}
-		pos.SavedAt = time.Now()
-		jpos, err := json.Marshal(pos)
-		if err != nil {
-			return err
-		}
-		return tx.Bucket(tailBucket).Put([]byte(logPath), jpos)
-	})
-	if err != nil {
-		return err
-	}
-	if len(candles) > 0 {
-		log.Printf("[DEBUG] saved %d candle(s), last StartMinute=%v", len(candles), candles[len(candles)-1].StartMinute.Unix())
-	}
-	return nil
+	return s.SaveBatch(Batch{Candles: candles, LogPath: logPath, Pos: pos})
 }
 
 // TailPosition returns how far logPath has been counted, and false when it has no record

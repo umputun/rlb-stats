@@ -66,6 +66,15 @@ func buildCandle(entries []LogRecord) Candle {
 	minuteCandle := NewCandle()
 	deduplicate := map[fileIP]struct{}{}
 	for _, entry := range entries {
+		if entry.Decided {
+			if entry.Counted {
+				minuteCandle.Update(entry)
+			} else {
+				minuteCandle.AddBytes(entry)
+				minuteCandle.StartMinute = entry.Date
+			}
+			continue
+		}
 		key := fileIP{file: entry.FileName, ip: entry.FromIP}
 		if _, dup := deduplicate[key]; dup {
 			minuteCandle.AddBytes(entry)

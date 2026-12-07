@@ -39,6 +39,12 @@ type LogRecord struct {
 	Date     time.Time `json:"ts"`
 	Bytes    int64     `json:"bytes,omitempty"`
 	Country  string    `json:"country,omitempty"`
+
+	// Decided marks a record whose counting is already settled by the nginx counter: Counted
+	// says whether it is a download. The aggregator then adds it as it is, without its own
+	// per-minute de-duplication by file and IP, which applies to RLB inserts.
+	Decided bool `json:"-"`
+	Counted bool `json:"-"`
 }
 
 // OffsetInRange reports whether t's time zone offset is under a day. Parsing, JSON decoding
