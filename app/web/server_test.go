@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -560,5 +562,101 @@ func TestServerDashboardNodes(t *testing.T) {
 		assert.Contains(t, body, "<h3>8</h3>")
 		status, _ = get(t, ts.URL+"/fragment/dashboard?period=1h&node=nope")
 		assert.Equal(t, http.StatusBadRequest, status)
+	})
+}
+
+func TestServerDashboardLongPeriodsAndTable(t *testing.T) {
+	engine, err := store.NewBolt(filepath.Join(t.TempDir(), "stats.bd"))
+	require.NoError(t, err)
+	old := time.Now().Add(-200 * 24 * time.Hour).Truncate(time.Minute)
+	recent := time.Now().Add(-10 * time.Minute).Truncate(time.Minute)
+	require.NoError(t, engine.Save(store.Candle{StartMinute: old, Nodes: map[string]store.Info{store.AllNode: {Volume: 7}}}))
+	require.NoError(t, engine.Save(store.Candle{StartMinute: recent, Nodes: map[string]store.Info{store.AllNode: {Volume: 2}}}))
+	ts := httptest.NewServer((&Server{Engine: engine, Aggregator: &store.Aggregator{}}).routes())
+	defer ts.Close()
+
+	tests := []struct {
+		period    string
+		wantTimes []time.Time // candles expected in the table's buckets, newest first
+	}{
+		{period: "30d", wantTimes: []time.Time{recent}},
+		{period: "90d", wantTimes: []time.Time{recent}},
+		{period: "1y", wantTimes: []time.Time{recent, old}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.period, func(t *testing.T) {
+			resp, err := http.Get(ts.URL + "/fragment/dashboard?period=" + tc.period) //nolint:gosec,noctx // test server url
+			require.NoError(t, err)
+			b, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			body := string(b)
+			assert.Contains(t, body, `period=90d"`)
+			assert.Contains(t, body, `period=1y"`)
+			assert.Contains(t, body, `aria-current="true" class="contrast">`+tc.period+`</button>`)
+			// each wanted candle lies in its own bucket, listed newest first: the bucket that holds
+			// wantTimes[i] starts at or before it and after wantTimes[i+1]
+			var starts []time.Time
+			for _, m := range regexp.MustCompile(`<time datetime="([^"]+)"`).FindAllStringSubmatch(body, -1) {
+				ts, perr := time.Parse(time.RFC3339, m[1])
+				require.NoError(t, perr)
+				starts = append(starts, ts)
+			}
+			require.Len(t, starts, len(tc.wantTimes), "one table row per bucket")
+			for i, want := range tc.wantTimes {
+				assert.False(t, starts[i].After(want), "bucket %d starts after its candle", i)
+				if i+1 < len(tc.wantTimes) {
+					assert.True(t, starts[i].After(tc.wantTimes[i+1]), "bucket %d is not newer than the next", i)
+				}
+			}
+		})
+	}
+}
+
+func TestServerDashboardPartialBars(t *testing.T) {
+	// a fixed midday clock keeps the fixture's candles in the buckets the assertions name
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.Local)
+	rows := func(t *testing.T, period string, candles ...time.Time) (partial []bool, body string) {
+		t.Helper()
+		engine, err := store.NewBolt(filepath.Join(t.TempDir(), "stats.bd"))
+		require.NoError(t, err)
+		for _, at := range candles {
+			// RLB candles carry no byte count
+			require.NoError(t, engine.Save(store.Candle{StartMinute: at, Nodes: map[string]store.Info{store.AllNode: {Volume: 1}}}))
+		}
+		ts := httptest.NewServer((&Server{Engine: engine, Aggregator: &store.Aggregator{}, now: func() time.Time { return now }}).routes())
+		defer ts.Close()
+		resp, err := http.Get(ts.URL + "/fragment/dashboard?period=" + period) //nolint:gosec,noctx // test server url
+		require.NoError(t, err)
+		b, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		body = string(b)
+		for _, m := range regexp.MustCompile(`<time datetime="[^"]+"[^>]*>[^<]*</time>( <small[^>]*>partial</small>)?</td>`).
+			FindAllStringSubmatch(body, -1) {
+			partial = append(partial, m[1] != "")
+		}
+		return partial, body
+	}
+	// the afternoon 90 days before is inside the period in any zone, summer time included, and
+	// after the midnight the oldest day bucket starts at
+	oldest := time.Date(2026, 9, 8, 15, 0, 0, 0, time.Local)
+	middle := time.Date(2026, 10, 20, 13, 0, 0, 0, time.Local)
+	recent := now.Add(-time.Hour)
+
+	t.Run("90d: the oldest day starts before the period and today is in progress", func(t *testing.T) {
+		partial, body := rows(t, "90d", oldest, middle, recent)
+		assert.Equal(t, []bool{true, false, true}, partial, "newest first")
+		assert.Equal(t, 2, strings.Count(body, `"itemStyle":{"opacity":0.4}`), "partial bars are faded in the chart")
+		assert.NotContains(t, body, "<td>0 B</td>", "a bucket without a byte count shows no bandwidth")
+		assert.Contains(t, body, "<td>&ndash;</td>")
+	})
+
+	t.Run("all: the oldest bar holds the oldest data, so only today is partial", func(t *testing.T) {
+		partial, body := rows(t, "all", oldest, middle, recent)
+		assert.Equal(t, []bool{true, false, false}, partial, "newest first")
+		assert.Equal(t, 1, strings.Count(body, `"itemStyle":{"opacity":0.4}`))
 	})
 }

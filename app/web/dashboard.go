@@ -15,6 +15,7 @@ import (
 type DashboardData struct {
 	Summaries   []SummaryData  // 5 entries: 1h, 24h, 1w, 1m, all-time
 	ChartJSON   template.JS    // pre-built ECharts bar chart option
+	ChartRows   []ChartRow     // the histogram's buckets, newest first, for the table beside the chart
 	Files       []FileStats    // top files, across all nodes
 	Nodes       []NodeStats    // nodes in the period sorted by volume; empty when the store has one node
 	Countries   []CountryStats // top countries across all nodes, nginx tail mode only
@@ -32,6 +33,16 @@ type SummaryData struct {
 	Count      int
 	Bytes      int64
 	HumanBytes string // humanised Bytes for direct template use
+}
+
+// ChartRow is one bucket of the downloads histogram, listed in the table beside the chart
+type ChartRow struct {
+	Start      string // bucket start as RFC 3339 in UTC, for the <time> element
+	Label      string // bucket start in the server's time zone; the page rewrites it in the viewer's
+	DateOnly   bool   // buckets of a day or longer show the date without the time
+	Partial    bool   // the bucket reaches past either end of the period, so it counts only part of it
+	Count      int
+	HumanBytes string // empty when the bucket has no byte count, as RLB inserts carry none
 }
 
 // FileStats holds a filename with its count and percent of max for CSS bar widths.
@@ -282,9 +293,22 @@ type echartsAxis struct {
 }
 
 type echartsBar struct {
-	Type string  `json:"type"`
-	Data [][]any `json:"data"` // [[timestamp_ms, count], ...]
+	Type string `json:"type"`
+	Data []any  `json:"data"` // [timestamp_ms, count] per bar, or an echartsBarItem for a partial one
 }
+
+// echartsBarItem is a bar with its own style, used to fade a bar that counts part of its period
+type echartsBarItem struct {
+	Value     []any            `json:"value"` // [timestamp_ms, count]
+	ItemStyle echartsItemStyle `json:"itemStyle"`
+}
+
+type echartsItemStyle struct {
+	Opacity float64 `json:"opacity"`
+}
+
+// partialBarOpacity fades the bars that count only part of their period
+const partialBarOpacity = 0.4
 
 type echartsTooltip struct {
 	Trigger string `json:"trigger"`
@@ -322,20 +346,167 @@ type echartsHeatmap struct {
 	Data [][]int `json:"data"` // [[hour, weekday, value], ...]
 }
 
-// buildChartData aggregates candles by aggDuration and marshals the Volume of the named
-// node (store.AllNode for the aggregate) into an ECharts bar chart option as JSON. empty
-// input still yields a valid option with an empty series; only a marshal failure falls
-// back to "{}".
-func buildChartData(ctx context.Context, candles []store.Candle, aggDuration time.Duration, node string) template.JS {
-	aggregated := aggregateCandles(ctx, candles, aggDuration)
+// chartSteps are the histogram bucket widths, smallest first. Each divides the next or a
+// day, so buckets start on round clock times; a step of 30 days or more means a calendar month.
+var chartSteps = []time.Duration{
+	time.Minute, 2 * time.Minute, 5 * time.Minute, 10 * time.Minute, 15 * time.Minute, 30 * time.Minute,
+	time.Hour, 2 * time.Hour, 3 * time.Hour, 6 * time.Hour, 12 * time.Hour,
+	24 * time.Hour, 7 * 24 * time.Hour, 30 * 24 * time.Hour,
+}
 
-	data := make([][]any, 0, len(aggregated))
-	for _, c := range aggregated {
-		vol := 0
-		if info, ok := c.Nodes[node]; ok {
-			vol = info.Volume
+// maxChartBars is how many whole buckets the histogram shows for a period at most; a
+// bucket cut by each end of the window can add one partial bar
+const maxChartBars = 120
+
+// chartStep picks the smallest bucket width from chartSteps that covers span in at most
+// maxChartBars buckets, falling back to a calendar month for spans longer than ten years
+func chartStep(span time.Duration) time.Duration {
+	for _, step := range chartSteps {
+		if span <= step*maxChartBars {
+			return step
 		}
-		data = append(data, []any{c.StartMinute.UnixMilli(), vol})
+	}
+	return chartSteps[len(chartSteps)-1]
+}
+
+// bucketStart returns the start of the step-wide bucket holding t, in loc. Steps under an
+// hour count from the hour, hourly steps from midnight by the wall clock, a day starts at
+// midnight, a week on Monday and a step of 30 days or more is the calendar month. Calendar
+// alignment keeps every bar of a weekly or monthly chart the same kind of period, so a
+// weekly release cycle shows as one bar per week instead of alternating long and short bars.
+// On a day the clocks change, wall-clock alignment keeps buckets on round hours: a bucket
+// whose start the clocks skip begins when they resume, and the hour repeated when clocks
+// go back falls into a bucket starting at its first occurrence.
+func bucketStart(t time.Time, step time.Duration, loc *time.Location) time.Time {
+	t = t.In(loc)
+	y, m, d := t.Date()
+	switch {
+	case step >= 30*24*time.Hour:
+		return dayStart(y, m, 1, loc)
+	case step >= 7*24*time.Hour:
+		// the weekday of the date at noon, which every day has, unlike midnight in a zone
+		// whose clocks skip it
+		back := (int(time.Date(y, m, d, 12, 0, 0, 0, loc).Weekday()) + 6) % 7
+		return dayStart(y, m, d-back, loc)
+	case step >= 24*time.Hour:
+		return dayStart(y, m, d, loc)
+	case step >= time.Hour:
+		hours := int(step / time.Hour)
+		return wallHour(y, m, d, t.Hour()/hours*hours, loc)
+	default:
+		// subtract the wall-clock minutes past the step instead of resolving a wall time,
+		// which is ambiguous in the repeated hour and off the hour in zones with :30 and
+		// :45 offsets if done by Truncate on UTC
+		past := time.Duration(t.Minute()%int(step/time.Minute))*time.Minute +
+			time.Duration(t.Second())*time.Second + time.Duration(t.Nanosecond())
+		return t.Add(-past)
+	}
+}
+
+// wallHour returns the first instant whose wall clock in loc reads hour:00 on the date. When
+// the clocks skip that hour it returns the first instant after the gap, and when they repeat
+// it the earlier of the two.
+func wallHour(y int, m time.Month, d, hour int, loc *time.Location) time.Time {
+	start := time.Date(y, m, d, hour, 0, 0, 0, loc)
+	if earlier := start.Add(-time.Hour); earlier.Day() == start.Day() && earlier.Hour() == start.Hour() &&
+		earlier.Minute() == start.Minute() {
+		return earlier
+	}
+	for start.Day() != d || start.Hour() < hour {
+		start = start.Add(15 * time.Minute)
+	}
+	// a gap that ends past hour:00 (Chatham's clocks jump from 02:45 to 03:45) can resolve to
+	// a later hour; step back to the first quarter hour of the wanted hour that exists
+	for start.Hour() > hour {
+		prev := start.Add(-15 * time.Minute)
+		if prev.Day() != d || prev.Hour() < hour {
+			break
+		}
+		start = prev
+	}
+	return start
+}
+
+// dayStart returns the first instant of the date in loc: midnight, or the first quarter
+// hour after a clock change that skips midnight. d may fall outside the month, as
+// time.Date allows.
+func dayStart(y int, m time.Month, d int, loc *time.Location) time.Time {
+	date := time.Date(y, m, d, 12, 0, 0, 0, loc) // noon names the date even when d is out of range
+	start := time.Date(y, m, d, 0, 0, 0, 0, loc)
+	for start.Day() != date.Day() {
+		start = start.Add(15 * time.Minute)
+	}
+	return start
+}
+
+// buildChartData sums the Volume and Bytes of the named node (store.AllNode for the
+// aggregate) into step-wide buckets aligned by bucketStart in loc and marshals them into an
+// ECharts bar chart option as JSON. It also returns the same buckets as table rows, newest
+// first. Buckets without candles are left out. candles must be sorted by StartMinute, as
+// store.Engine returns them, and lie in the period from..now. A bucket starting before from
+// counts only the part of it inside the period, and the bucket holding now is still in
+// progress: both are marked partial, faded in the chart and labelled in the table. A zero
+// from or now leaves that end unmarked. empty input still yields a valid option with an empty
+// series; only a marshal failure falls back to "{}".
+func buildChartData(ctx context.Context, candles []store.Candle, step time.Duration, node string,
+	from, now time.Time, loc *time.Location) (template.JS, []ChartRow) {
+	type bucket struct {
+		start  time.Time
+		volume int
+		bytes  int64
+	}
+	var buckets []bucket
+	for _, c := range candles {
+		start := bucketStart(c.StartMinute, step, loc)
+		if len(buckets) > 0 && start.Before(buckets[len(buckets)-1].start) {
+			// a clock change off the hour (Pacific/Chatham) can map a later candle to an earlier
+			// wall-clock hour; keep it in the open bucket so bars never go back in time
+			start = buckets[len(buckets)-1].start
+		}
+		if len(buckets) == 0 || !buckets[len(buckets)-1].start.Equal(start) {
+			if ctx.Err() != nil {
+				break
+			}
+			buckets = append(buckets, bucket{start: start})
+		}
+		info := c.Nodes[node]
+		buckets[len(buckets)-1].volume += info.Volume
+		buckets[len(buckets)-1].bytes += info.Bytes
+	}
+
+	dateOnly := step >= 24*time.Hour
+	layout := "2006-01-02 15:04"
+	if dateOnly {
+		layout = "2006-01-02"
+	}
+	var current time.Time // start of the bucket holding now, which is still in progress
+	if !now.IsZero() {
+		current = bucketStart(now, step, loc)
+	}
+	data := make([]any, 0, len(buckets))
+	rows := make([]ChartRow, len(buckets))
+	for i, b := range buckets {
+		// every candle is at or before now, so only the newest bucket can hold now; comparing
+		// the others too would mark a finished bucket that a clock change put after current
+		inProgress := i == len(buckets)-1 && !current.IsZero() && !b.start.Before(current)
+		partial := (!from.IsZero() && b.start.Before(from)) || inProgress
+		point := []any{b.start.UnixMilli(), b.volume}
+		if partial {
+			data = append(data, echartsBarItem{Value: point, ItemStyle: echartsItemStyle{Opacity: partialBarOpacity}})
+		} else {
+			data = append(data, point)
+		}
+		row := ChartRow{
+			Start:    b.start.UTC().Format(time.RFC3339),
+			Label:    b.start.Format(layout),
+			DateOnly: dateOnly,
+			Partial:  partial,
+			Count:    b.volume,
+		}
+		if b.bytes > 0 {
+			row.HumanBytes = humanBytes(b.bytes)
+		}
+		rows[len(buckets)-1-i] = row
 	}
 
 	opt := echartsBarOption{
@@ -348,9 +519,9 @@ func buildChartData(ctx context.Context, candles []store.Candle, aggDuration tim
 
 	b, err := json.Marshal(opt)
 	if err != nil {
-		return template.JS("{}")
+		return template.JS("{}"), rows
 	}
-	return template.JS(b) //nolint:gosec // trusted server-generated JSON
+	return template.JS(b), rows //nolint:gosec // trusted server-generated JSON
 }
 
 // buildHeatmapData marshals HeatmapCell slice into ECharts heatmap option JSON

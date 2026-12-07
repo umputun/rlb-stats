@@ -34,8 +34,9 @@ type Server struct {
 	Aggregator LogAggregator
 	Port       int
 	Version    string
-	WebappDir  string // optional directory with templates/ and static/ overriding the embedded UI
-	address    string // set only in tests
+	WebappDir  string           // optional directory with templates/ and static/ overriding the embedded UI
+	address    string           // set only in tests
+	now        func() time.Time // set only in tests; time.Now when nil
 	templates  *template.Template
 }
 
@@ -88,6 +89,8 @@ var validPeriods = map[string]time.Duration{
 	"24h":     24 * time.Hour,
 	"10d":     10 * 24 * time.Hour,
 	"30d":     30 * 24 * time.Hour,
+	"90d":     90 * 24 * time.Hour,
+	"1y":      365 * 24 * time.Hour,
 	periodAll: 0, // special case, uses TimeRange
 }
 
@@ -260,6 +263,9 @@ func (s *Server) buildDashboardData(r *http.Request) (*DashboardData, error) {
 
 	ctx := r.Context()
 	now := time.Now()
+	if s.now != nil {
+		now = s.now()
+	}
 
 	// oldest timestamp in the store, used for the all-time summary and the "all" chart period
 	oldest, _, err := s.Engine.TimeRange(ctx)
@@ -325,13 +331,21 @@ func (s *Server) buildDashboardData(r *http.Request) (*DashboardData, error) {
 		})
 	}
 
-	// compute aggregation duration for chart (~100 points)
-	chartRange := now.Sub(chartFrom)
-	aggDuration := max(chartRange.Truncate(time.Second)/100, time.Minute)
+	// histogram buckets on round clock and calendar boundaries in the server's time zone
+	step := chartStep(now.Sub(chartFrom))
 
+	// the oldest bucket starts on the boundary before chartFrom and the newest runs past now;
+	// both count only the part inside the period and are marked partial. "all" has no
+	// earlier data to leave out, so its oldest bucket is whole
+	partialFrom := chartFrom
+	if period == periodAll {
+		partialFrom = time.Time{}
+	}
+	chartJSON, chartRows := buildChartData(ctx, chartCandles, step, view, partialFrom, now, time.Local)
 	data := &DashboardData{
 		Summaries:   summaries,
-		ChartJSON:   buildChartData(ctx, chartCandles, aggDuration, view),
+		ChartJSON:   chartJSON,
+		ChartRows:   chartRows,
 		HeatmapJSON: buildHeatmapData(computeHeatmap(chartCandles, view)),
 		Period:      period,
 		Node:        node,

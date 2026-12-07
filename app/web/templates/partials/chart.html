@@ -1,8 +1,36 @@
 {{define "chart"}}
 <section>
     <h2>Download History</h2>
-    <div id="downloads-chart" class="chart-container" data-echarts>
+    <div class="chart-grid">
+        <div>
+            <div id="downloads-chart" class="chart-container" data-echarts>
+            </div>
+            <script type="application/json" id="chart-data">{{.ChartJSON}}</script>
+        </div>
+        <div class="chart-table">
+            {{if .ChartRows}}
+            <table class="striped">
+                <thead>
+                    <tr>
+                        <th>From</th>
+                        <th>Downloads</th>
+                        <th>Bandwidth</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {{range .ChartRows}}
+                    <tr>
+                        <td><time datetime="{{.Start}}"{{if not .DateOnly}} data-local{{end}}>{{.Label}}</time>{{if .Partial}} <small title="counts only part of this period: it starts before the selected period or is still in progress">partial</small>{{end}}</td>
+                        <td>{{.Count}}</td>
+                        <td>{{if .HumanBytes}}{{.HumanBytes}}{{else}}&ndash;{{end}}</td>
+                    </tr>
+                    {{end}}
+                </tbody>
+            </table>
+            {{else}}
+            <p>No downloads in this period.</p>
+            {{end}}
+        </div>
     </div>
-    <script type="application/json" id="chart-data">{{.ChartJSON}}</script>
 </section>
 {{end}}

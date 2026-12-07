@@ -1,6 +1,7 @@
 // initCharts finds all [data-echarts] containers and initialises ECharts instances
 // from JSON data in their sibling <script type="application/json"> elements.
 function initCharts() {
+    if (typeof echarts === "undefined") return; // the CDN script failed to load
     document.querySelectorAll("[data-echarts]").forEach(function (container) {
         var jsonScript = container.nextElementSibling;
         if (!jsonScript || jsonScript.type !== "application/json") return;
@@ -20,6 +21,20 @@ function initCharts() {
 
         var theme = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : null;
         echarts.init(container, theme).setOption(data);
+    });
+}
+
+// localiseTimes rewrites each <time data-local> in the viewer's time zone, which is the one
+// the ECharts time axis uses, so the table beside the chart labels its rows the way the chart
+// does. rows for whole days, weeks and months carry no data-local: they name a calendar date
+// on the server, which shifting to another zone would turn into the day before or after.
+// the server-rendered text stays when the date can't parse.
+function localiseTimes() {
+    var opts = {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23"};
+    document.querySelectorAll("time[data-local]").forEach(function (el) {
+        var d = new Date(el.getAttribute("datetime"));
+        if (isNaN(d.getTime())) return;
+        el.textContent = d.toLocaleString(undefined, opts);
     });
 }
 
@@ -50,10 +65,12 @@ document.addEventListener("htmx:beforeSwap", function (evt) {
 
 // re-init charts after HTMX swaps new content
 document.addEventListener("htmx:afterSettle", function () {
+    localiseTimes();
     initCharts();
 });
 
 // init charts on initial page load
 document.addEventListener("DOMContentLoaded", function () {
+    localiseTimes();
     initCharts();
 });
