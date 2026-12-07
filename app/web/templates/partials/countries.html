@@ -15,7 +15,7 @@
             {{range $i, $c := .Countries}}
             <tr>
                 <td>{{inc $i}}</td>
-                <td>{{$c.Code}}</td>
+                <td>{{$c.Name}}{{if ne $c.Name $c.Code}} <small>{{$c.Code}}</small>{{end}}</td>
                 <td>{{$c.Count}}</td>
                 <td><div class="bar-fill" style="width:{{$c.Percent}}%"></div></td>
             </tr>

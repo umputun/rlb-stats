@@ -108,9 +108,9 @@ func TestComputeTopCountries(t *testing.T) {
 	}
 	got := computeTopCountries(candles, 10)
 	assert.Equal(t, []CountryStats{
-		{Code: "US", Count: 3, Percent: 100},
-		{Code: "DE", Count: 1, Percent: 33},
-		{Code: "GB", Count: 1, Percent: 33},
+		{Code: "US", Name: "United States", Count: 3, Percent: 100},
+		{Code: "DE", Name: "Germany", Count: 1, Percent: 33},
+		{Code: "GB", Name: "United Kingdom", Count: 1, Percent: 33},
 	}, got)
 }
 
@@ -941,4 +941,21 @@ func TestBuildChartDataPartial(t *testing.T) {
 		require.Len(t, rows, 1)
 		assert.Empty(t, rows[0].HumanBytes)
 	})
+}
+
+func TestCountryName(t *testing.T) {
+	tests := []struct{ code, want string }{
+		{code: "DE", want: "Germany"},
+		{code: "RU", want: "Russia"},
+		{code: "XK", want: "Kosovo"},
+		{code: "MK", want: "North Macedonia"}, // renamed in 2019
+		{code: "SZ", want: "Eswatini"},        // renamed in 2018
+		{code: "ZZ", want: "ZZ"},              // not a country: shown as the code
+		{code: "de", want: "de"},              // Cloudflare sends upper case; anything else is shown as given
+		{code: "EU", want: "EU"},              // a grouping, not a country
+	}
+	for _, tc := range tests {
+		assert.Equal(t, tc.want, countryName(tc.code), tc.code)
+	}
+	assert.Greater(t, len(countryNames), 240, "every ISO 3166-1 country is named")
 }
