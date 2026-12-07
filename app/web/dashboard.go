@@ -15,11 +15,13 @@ import (
 type DashboardData struct {
 	Summaries   []SummaryData  // 5 entries: 1h, 24h, 1w, 1m, all-time
 	ChartJSON   template.JS    // pre-built ECharts bar chart option
-	Files       []FileStats    // top files
-	Nodes       []NodeStats    // all nodes sorted by volume
-	Countries   []CountryStats // top countries, nginx tail mode only
+	Files       []FileStats    // top files, across all nodes
+	Nodes       []NodeStats    // nodes in the period sorted by volume; empty when the store has one node
+	Countries   []CountryStats // top countries across all nodes, nginx tail mode only
 	HeatmapJSON template.JS    // pre-built ECharts heatmap option
 	Period      string         // currently selected period
+	Node        string         // selected node, empty for the aggregate of all nodes
+	NodeNames   []string       // nodes to offer in the selector; empty when the store has one node
 }
 
 // SummaryData holds a period label, total download count and total bytes transferred.
@@ -73,11 +75,12 @@ func firstIndexSince(candles []store.Candle, from time.Time) int {
 	})
 }
 
-// computeSummary sums the "all" node Volume and Bytes across candles. Bytes is reported
-// alongside Count so the summary cards can show both without a second pass over candles.
-func computeSummary(candles []store.Candle) (count int, bytesSum int64) {
+// computeSummary sums Volume and Bytes of the named node (store.AllNode for the aggregate)
+// across candles. Bytes is reported alongside Count so the summary cards can show both
+// without a second pass over candles.
+func computeSummary(candles []store.Candle, node string) (count int, bytesSum int64) {
 	for _, c := range candles {
-		if info, ok := c.Nodes[store.AllNode]; ok {
+		if info, ok := c.Nodes[node]; ok {
 			count += info.Volume
 			bytesSum += info.Bytes
 		}
@@ -239,9 +242,9 @@ func computeNodeStats(candles []store.Candle) []NodeStats {
 }
 
 // computeHeatmap buckets candle data by (hour, weekday) using StartMinute,
-// sums Volume from the "all" node into a 24x7 grid.
+// sums Volume of the named node (store.AllNode for the aggregate) into a 24x7 grid.
 // Weekday: 0=Monday, 6=Sunday
-func computeHeatmap(candles []store.Candle) []HeatmapCell {
+func computeHeatmap(candles []store.Candle, node string) []HeatmapCell {
 	var grid [24][7]int
 
 	for _, c := range candles {
@@ -250,7 +253,7 @@ func computeHeatmap(candles []store.Candle) []HeatmapCell {
 		// convert to Monday=0 ... Sunday=6
 		wd = (wd + 6) % 7
 
-		if info, ok := c.Nodes[store.AllNode]; ok {
+		if info, ok := c.Nodes[node]; ok {
 			grid[hour][wd] += info.Volume
 		}
 	}
@@ -319,16 +322,17 @@ type echartsHeatmap struct {
 	Data [][]int `json:"data"` // [[hour, weekday, value], ...]
 }
 
-// buildChartData aggregates candles by aggDuration and marshals them into an ECharts bar
-// chart option as JSON. empty input still yields a valid option with an empty series;
-// only a marshal failure falls back to "{}".
-func buildChartData(ctx context.Context, candles []store.Candle, aggDuration time.Duration) template.JS {
+// buildChartData aggregates candles by aggDuration and marshals the Volume of the named
+// node (store.AllNode for the aggregate) into an ECharts bar chart option as JSON. empty
+// input still yields a valid option with an empty series; only a marshal failure falls
+// back to "{}".
+func buildChartData(ctx context.Context, candles []store.Candle, aggDuration time.Duration, node string) template.JS {
 	aggregated := aggregateCandles(ctx, candles, aggDuration)
 
 	data := make([][]any, 0, len(aggregated))
 	for _, c := range aggregated {
 		vol := 0
-		if info, ok := c.Nodes[store.AllNode]; ok {
+		if info, ok := c.Nodes[node]; ok {
 			vol = info.Volume
 		}
 		data = append(data, []any{c.StartMinute.UnixMilli(), vol})

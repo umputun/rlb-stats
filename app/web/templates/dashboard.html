@@ -1,14 +1,26 @@
 {{define "dashboard"}}
 <nav class="period-nav">
-    {{$p := .Period}}
+    {{$p := .Period}}{{$n := .Node}}
     {{range $val := list "1h" "12h" "24h" "10d" "30d" "all"}}
-    <button hx-get="/fragment/dashboard?period={{$val}}" hx-target="#dashboard" hx-swap="innerHTML"{{if eq $val $p}} aria-current="true" class="contrast"{{end}}>{{$val}}</button>
+    <button hx-get="/fragment/dashboard?period={{$val}}{{if $n}}&node={{urlquery $n}}{{end}}" hx-target="#dashboard" hx-swap="innerHTML"{{if eq $val $p}} aria-current="true" class="contrast"{{end}}>{{$val}}</button>
+    {{end}}
+    {{if .NodeNames}}
+    <select name="node" aria-label="Node" hx-get="/fragment/dashboard?period={{$p}}" hx-target="#dashboard" hx-swap="innerHTML" hx-trigger="change">
+        <option value=""{{if not $n}} selected{{end}}>All nodes</option>
+        {{range .NodeNames}}
+        <option value="{{.}}"{{if eq . $n}} selected{{end}}>{{.}}</option>
+        {{end}}
+    </select>
     {{end}}
 </nav>
 {{template "summary" .}}
 {{template "chart" .}}
+{{if .Node}}
+<p><small>Top files and countries are counted across all nodes and are shown in the "All nodes" view.</small></p>
+{{else}}
 {{template "files" .}}
-{{template "nodes" .}}
 {{template "countries" .}}
+{{end}}
 {{template "heatmap" .}}
+{{template "nodes" .}}
 {{end}}

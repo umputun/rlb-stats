@@ -50,7 +50,7 @@ Server-side rendered using HTMX, Picocss and ECharts. Loads JS/CSS from `cdn.jsd
 - Summary cards: total downloads for 1 hour, 24 hours, 1 week, 1 month and all time, with total bandwidth
 - Downloads histogram (ECharts bar chart) with selectable periods (1h, 12h, 24h, 10d, 30d, all)
 - Top files with download count
-- Per-vhost (node) breakdown with downloads and bandwidth
+- Every view counts all nodes (nginx vhosts, or RLB destinations) together. When the data has more than one node, a selector narrows the summary, histogram and peak hours to one node, and a per-node table with downloads and bandwidth appears at the bottom; with a single node neither is shown
 - Top countries (nginx tail mode only, requires Cloudflare)
 - Peak hours heatmap (24h x 7 days)
 

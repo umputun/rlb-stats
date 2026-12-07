@@ -461,3 +461,95 @@ func startupT(t *testing.T, badEngine bool) (ts *httptest.Server, teardown func(
 
 	return ts, teardown
 }
+
+func TestServerDashboardNodes(t *testing.T) {
+	minute := time.Now().Add(-10 * time.Minute).Truncate(time.Minute)
+	files := func(n int) map[string]int { return map[string]int{"/ep1.mp3": n} }
+	serve := func(t *testing.T, nodes map[string]store.Info) *httptest.Server {
+		t.Helper()
+		engine, err := store.NewBolt(filepath.Join(t.TempDir(), "stats.bd"))
+		require.NoError(t, err)
+		require.NoError(t, engine.Save(store.Candle{StartMinute: minute, Nodes: nodes}))
+		ts := httptest.NewServer((&Server{Engine: engine, Aggregator: &store.Aggregator{}}).routes())
+		t.Cleanup(ts.Close)
+		return ts
+	}
+	get := func(t *testing.T, url string) (status int, body string) {
+		t.Helper()
+		resp, err := http.Get(url) //nolint:gosec,noctx // test server url
+		require.NoError(t, err)
+		b, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		return resp.StatusCode, string(b)
+	}
+
+	t.Run("single node: no selector, no nodes table", func(t *testing.T) {
+		ts := serve(t, map[string]store.Info{
+			store.AllNode:     {Volume: 5, Files: files(5)},
+			"cdn.radio-t.com": {Volume: 5},
+		})
+		status, body := get(t, ts.URL+"/fragment/dashboard?period=1h")
+		require.Equal(t, http.StatusOK, status)
+		assert.NotContains(t, body, `name="node"`)
+		assert.NotContains(t, body, "<h2>Nodes</h2>")
+		assert.Contains(t, body, "<h2>Top Files</h2>")
+		assert.Contains(t, body, "<h3>5</h3>")
+
+		status, _ = get(t, ts.URL+"/fragment/dashboard?period=1h&node=cdn.radio-t.com")
+		assert.Equal(t, http.StatusBadRequest, status, "a single node is not selectable")
+	})
+
+	multi := map[string]store.Info{
+		store.AllNode:     {Volume: 8, Files: files(8)},
+		"cdn.radio-t.com": {Volume: 5},
+		"radio-t.com":     {Volume: 3},
+	}
+
+	t.Run("several nodes: aggregate by default, selector and table shown", func(t *testing.T) {
+		ts := serve(t, multi)
+		status, body := get(t, ts.URL+"/fragment/dashboard?period=1h")
+		require.Equal(t, http.StatusOK, status)
+		assert.Contains(t, body, `name="node"`)
+		assert.Contains(t, body, `<option value="" selected>All nodes</option>`)
+		assert.Contains(t, body, `<option value="cdn.radio-t.com">cdn.radio-t.com</option>`)
+		assert.Contains(t, body, `<option value="radio-t.com">radio-t.com</option>`)
+		assert.Contains(t, body, "<h2>Nodes</h2>")
+		assert.Contains(t, body, "<h2>Top Files</h2>")
+		assert.Contains(t, body, "<h3>8</h3>")
+		assert.NotContains(t, body, "<h3>3</h3>")
+	})
+
+	t.Run("several nodes: one node selected narrows the counts", func(t *testing.T) {
+		ts := serve(t, multi)
+		status, body := get(t, ts.URL+"/fragment/dashboard?period=1h&node=radio-t.com")
+		require.Equal(t, http.StatusOK, status)
+		assert.Contains(t, body, `<option value="radio-t.com" selected>radio-t.com</option>`)
+		assert.Contains(t, body, "<h3>3</h3>")
+		assert.NotContains(t, body, "<h3>8</h3>")
+		assert.NotContains(t, body, "<h2>Top Files</h2>", "files are stored for the aggregate only")
+		assert.Contains(t, body, "counted across all nodes")
+		assert.Contains(t, body, `period=12h&node=radio-t.com`, "period buttons keep the node")
+	})
+
+	t.Run("several nodes: a node name with query characters survives a period switch", func(t *testing.T) {
+		ts := serve(t, map[string]store.Info{
+			store.AllNode:   {Volume: 8, Files: files(8)},
+			"a&b+c.example": {Volume: 5},
+			"radio-t.com":   {Volume: 3},
+		})
+		status, body := get(t, ts.URL+"/fragment/dashboard?period=1h&node="+url.QueryEscape("a&b+c.example"))
+		require.Equal(t, http.StatusOK, status)
+		assert.Contains(t, body, "<h3>5</h3>")
+		assert.Contains(t, body, `period=12h&node=a%26b%2Bc.example"`, "the node name is query-encoded in the period buttons")
+	})
+
+	t.Run("several nodes: node=all is the aggregate, unknown node is rejected", func(t *testing.T) {
+		ts := serve(t, multi)
+		status, body := get(t, ts.URL+"/fragment/dashboard?period=1h&node=all")
+		require.Equal(t, http.StatusOK, status)
+		assert.Contains(t, body, "<h3>8</h3>")
+		status, _ = get(t, ts.URL+"/fragment/dashboard?period=1h&node=nope")
+		assert.Equal(t, http.StatusBadRequest, status)
+	})
+}
