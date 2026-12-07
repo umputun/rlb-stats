@@ -1,0 +1,38 @@
+{{define "velocity"}}
+{{with .Velocity}}{{if .Episodes}}
+<section id="velocity">
+    <h2>Episodes Since Release</h2>
+    <nav class="period-nav">
+        {{$h := .Horizon}}
+        {{range $val := list "24h" "48h" "7d"}}
+        <button hx-get="/fragment/dashboard?period={{$.Period}}{{if $.Node}}&node={{urlquery $.Node}}{{end}}&horizon={{$val}}" hx-target="#dashboard" hx-swap="innerHTML"{{if eq $val $h}} aria-current="true" class="contrast"{{end}}>{{$val}}</button>
+        {{end}}
+    </nav>
+    <div id="velocity-chart" class="chart-container" data-echarts>
+    </div>
+    <script type="application/json" id="velocity-data">{{.ChartJSON}}</script>
+    <table class="striped">
+        <thead>
+            <tr>
+                <th>Episode</th>
+                <th>First download</th>
+                <th>24 hours</th>
+                <th>48 hours</th>
+                <th>7 days</th>
+            </tr>
+        </thead>
+        <tbody>
+            {{range .Episodes}}
+            <tr>
+                <td>{{.Name}}</td>
+                <td><time datetime="{{.First}}" data-local>{{.FirstLbl}}</time></td>
+                <td>{{if ge .At24 0}}{{.At24}}{{else}}&ndash;{{end}}</td>
+                <td>{{if ge .At48 0}}{{.At48}}{{else}}&ndash;{{end}}</td>
+                <td>{{if ge .At7d 0}}{{.At7d}}{{else}}&ndash;{{end}}</td>
+            </tr>
+            {{end}}
+        </tbody>
+    </table>
+</section>
+{{end}}{{end}}
+{{end}}
