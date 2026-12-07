@@ -1,3 +1,9 @@
+// keep the dashboard as it is when a request fails: htmx 4 swaps every response by default,
+// so without this an error text from a 4xx or 5xx would replace the page
+if (typeof htmx !== "undefined") {
+    htmx.config.noSwap = [204, 304, "4xx", "5xx"];
+}
+
 // initCharts finds all [data-echarts] containers and initialises ECharts instances
 // from JSON data in their sibling <script type="application/json"> elements.
 function initCharts() {
@@ -13,14 +19,29 @@ function initCharts() {
             return;
         }
 
-        // dispose existing instance before re-init (handles HTMX swaps)
+        // dispose existing instance before re-init
         var existing = echarts.getInstanceByDom(container);
         if (existing) {
             existing.dispose();
         }
 
         var theme = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : null;
-        echarts.init(container, theme).setOption(data);
+        charts.push(echarts.init(container, theme));
+        charts[charts.length - 1].setOption(data);
+    });
+}
+
+// charts holds every instance initCharts created, so the ones whose containers a swap
+// removed from the page can be disposed instead of leaking across period switches
+var charts = [];
+
+// disposeDetached disposes the instances whose containers are no longer in the document
+function disposeDetached() {
+    charts = charts.filter(function (instance) {
+        if (instance.isDisposed()) return false;
+        if (instance.getDom().isConnected) return true;
+        instance.dispose();
+        return false;
     });
 }
 
@@ -40,31 +61,14 @@ function localiseTimes() {
 
 // resize all active chart instances when window size changes
 window.addEventListener("resize", function () {
-    document.querySelectorAll("[data-echarts]").forEach(function (container) {
-        var instance = echarts.getInstanceByDom(container);
-        if (instance) {
-            instance.resize();
-        }
+    charts.forEach(function (instance) {
+        if (!instance.isDisposed()) instance.resize();
     });
 });
 
-// dispose ECharts instances inside a node about to be replaced by an HTMX swap.
-// hx-swap="innerHTML" removes the old chart containers from the DOM, so without this
-// their instances leak across repeated period switches. only dispose when the swap
-// will actually happen (shouldSwap is false for error responses / cancelled swaps),
-// otherwise a failed period switch would blank the still-visible charts.
-document.addEventListener("htmx:beforeSwap", function (evt) {
-    if (!evt.detail || evt.detail.shouldSwap !== true || !evt.detail.target) return;
-    evt.detail.target.querySelectorAll("[data-echarts]").forEach(function (container) {
-        var instance = echarts.getInstanceByDom(container);
-        if (instance) {
-            instance.dispose();
-        }
-    });
-});
-
-// re-init charts after HTMX swaps new content
-document.addEventListener("htmx:afterSettle", function () {
+// after an htmx swap settles: drop the charts it removed, then draw the new ones
+document.addEventListener("htmx:after:settle", function () {
+    disposeDetached();
     localiseTimes();
     initCharts();
 });

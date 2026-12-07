@@ -6,7 +6,7 @@
     {{end}}
     {{if .NodeNames}}
     <select name="node" aria-label="Node" hx-get="/fragment/dashboard?period={{$p}}&horizon={{$h}}" hx-target="#dashboard" hx-swap="innerHTML" hx-trigger="change"
-            hx-on::after-request="if(!event.detail.successful)for(const o of this.options)o.selected=o.defaultSelected">
+            hx-on::finally:request="if(ctx.status!=='swapped'||ctx.response.status>=400)for(const o of this.options)o.selected=o.defaultSelected">
         <option value=""{{if not $n}} selected{{end}}>All nodes</option>
         {{range .NodeNames}}
         <option value="{{.}}"{{if eq . $n}} selected{{end}}>{{.}}</option>
