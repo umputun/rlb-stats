@@ -89,10 +89,20 @@ function localiseTimes() {
     });
 }
 
-// resize all active chart instances when window size changes
+// resize all active chart instances when window size changes. a chart whose box has no width
+// or no height is skipped, since ECharts 6.1.0 throws resizing a map to such a box; a later
+// resize that finds it a size resizes it. each chart is resized on its own, so one that throws
+// does not stop the charts after it.
 window.addEventListener("resize", function () {
     charts.forEach(function (instance) {
-        if (!instance.isDisposed()) instance.resize();
+        if (instance.isDisposed()) return;
+        var box = instance.getDom();
+        if (!box.clientWidth || !box.clientHeight) return;
+        try {
+            instance.resize();
+        } catch (e) {
+            console.error(e);
+        }
     });
 });
 
