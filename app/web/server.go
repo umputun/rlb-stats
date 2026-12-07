@@ -380,10 +380,11 @@ func (s *Server) buildDashboardData(r *http.Request) (*DashboardData, error) {
 	if len(nodeNames) > 1 {
 		data.Nodes = computeNodeStats(chartCandles)
 	}
-	// files and countries are stored for the aggregate only, so a per-node view leaves them out
+	// files, countries and apps are stored for the aggregate only, so a per-node view leaves them out
 	if node == "" {
 		data.Files = computeTopFiles(chartCandles, 20)
 		data.Countries = computeTopCountries(chartCandles, 20)
+		data.Apps = computeTopApps(chartCandles, 20)
 		data.GeoCredit = s.GeoCredit
 	}
 	return data, nil

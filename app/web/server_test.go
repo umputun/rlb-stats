@@ -678,6 +678,54 @@ func TestServerDashboardCountryNames(t *testing.T) {
 	assert.Contains(t, string(b), "<td>ZZ</td>", "an unknown code is shown once, as it is")
 }
 
+func TestServerDashboardApps(t *testing.T) {
+	minute := time.Now().Add(-10 * time.Minute).Truncate(time.Minute)
+	page := func(t *testing.T, query string, candles ...store.Candle) string {
+		t.Helper()
+		engine, err := store.NewBolt(filepath.Join(t.TempDir(), "stats.bd"))
+		require.NoError(t, err)
+		for _, c := range candles {
+			require.NoError(t, engine.Save(c))
+		}
+		ts := httptest.NewServer((&Server{Engine: engine, Aggregator: &store.Aggregator{}}).routes())
+		defer ts.Close()
+		resp, err := http.Get(ts.URL + "/fragment/dashboard?" + query) //nolint:gosec,noctx // test server url
+		require.NoError(t, err)
+		b, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		return string(b)
+	}
+	withApps := store.Candle{StartMinute: minute, Nodes: map[string]store.Info{
+		store.AllNode: {Volume: 4, Files: map[string]int{"/e.mp3": 4}, Apps: map[string]int{"Overcast": 3, store.UnknownApp: 1}},
+		"cdn":         {Volume: 4}}}
+	before := store.Candle{StartMinute: minute.Add(-time.Minute), Nodes: map[string]store.Info{
+		store.AllNode: {Volume: 2, Files: map[string]int{"/e.mp3": 2}}, "cdn": {Volume: 2}}}
+
+	older := store.Candle{StartMinute: minute.Add(-2 * time.Hour), Nodes: map[string]store.Info{
+		store.AllNode: {Volume: 4, Files: map[string]int{"/e.mp3": 4}, Apps: map[string]int{"Castro": 4}}, "cdn": {Volume: 4}}}
+	body := page(t, "period=1h", withApps, older)
+	assert.Contains(t, body, "<h2>Top Apps</h2>")
+	assert.NotContains(t, body, "Castro", "apps outside the period are left out")
+	assert.Contains(t, body, "<td>Overcast</td>\n                <td>3</td>\n                <td>75.0%</td>")
+	assert.Contains(t, body, "<td>Unrecognised</td>")
+	assert.NotContains(t, body, "downloads have an app", "every download has an app")
+
+	body = page(t, "period=1h", store.Candle{StartMinute: minute, Nodes: map[string]store.Info{
+		store.AllNode: {Volume: 1, Apps: map[string]int{"<b>x</b> & y": 1}}, "cdn": {Volume: 1}}})
+	assert.Contains(t, body, "<td>&lt;b&gt;x&lt;/b&gt; &amp; y</td>", "app names are escaped")
+
+	body = page(t, "period=1h", withApps, before)
+	assert.Contains(t, body, "4 of the period's 6 downloads have an app")
+	body = page(t, "period=all", withApps, older)
+	assert.Contains(t, body, "<td>Castro</td>\n                <td>4</td>\n                <td>50.0%</td>")
+
+	assert.NotContains(t, page(t, "period=1h", before), "Top Apps", "no apps stored, no panel")
+	body = page(t, "period=1h&node=cdn", withApps, store.Candle{StartMinute: minute, Nodes: map[string]store.Info{"other": {Volume: 1}}})
+	assert.NotContains(t, body, "Top Apps", "apps are counted for the aggregate only")
+}
+
 func TestServerDashboardGeoCredit(t *testing.T) {
 	engine, err := store.NewBolt(filepath.Join(t.TempDir(), "stats.bd"))
 	require.NoError(t, err)

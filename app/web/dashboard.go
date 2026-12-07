@@ -21,6 +21,7 @@ type DashboardData struct {
 	Nodes       []NodeStats    // nodes in the period sorted by volume; empty when the store has one node
 	Countries   []CountryStats // top countries across all nodes, nginx tail mode only
 	GeoCredit   geo.Credit     // attribution for the database that located the countries, if any
+	Apps        AppsData       // top apps across all nodes, nginx tail mode only
 	HeatmapJSON template.JS    // pre-built ECharts heatmap option
 	Period      string         // currently selected period
 	Velocity    VelocityData   // recent episodes' downloads since release, independent of the period
@@ -73,6 +74,24 @@ type CountryStats struct {
 	Name    string // English name, or the code when it is not a known country
 	Count   int
 	Percent int // 0-100, relative to the top country
+}
+
+// AppsData is the Top Apps panel: the apps with the most downloads in the period, and how
+// many of the period's downloads have an app at all, since minutes stored before apps were
+// counted and RLB inserts have none
+type AppsData struct {
+	Rows      []AppStats
+	WithApp   int // downloads in the period counted under an app, the unrecognised included
+	Downloads int // all downloads in the period
+}
+
+// AppStats holds an app name with its download count, its share of the downloads with an
+// app, and its percent of the top app for the bar width
+type AppStats struct {
+	Name    string // app name from the user-agents list, or "Unrecognised"
+	Count   int
+	Share   string // e.g. "41.2%"
+	Percent int    // 0-100, relative to the top app
 }
 
 // HeatmapCell holds a single cell in the 24x7 heatmap grid
@@ -164,6 +183,32 @@ func computeTopCountries(candles []store.Candle, limit int) []CountryStats {
 	)
 }
 
+// computeTopApps sums per-app download counts from the "all" node across candles and
+// returns the top limit apps, with the totals the panel's note compares
+func computeTopApps(candles []store.Candle, limit int) AppsData {
+	var data AppsData
+	for _, c := range candles {
+		if info, ok := c.Nodes[store.AllNode]; ok {
+			data.Downloads += info.Volume
+			for _, n := range info.Apps {
+				data.WithApp += n
+			}
+		}
+	}
+	data.Rows = topByKey(candles, limit,
+		func(info store.Info) map[string]int { return info.Apps },
+		func(key string, count, percent int) AppStats {
+			name := key
+			if key == store.UnknownApp {
+				name = "Unrecognised"
+			}
+			return AppStats{Name: name, Count: count, Percent: percent,
+				Share: fmt.Sprintf("%.1f%%", float64(count)*100/float64(data.WithApp))}
+		},
+	)
+	return data
+}
+
 // countryName returns the English name of an ISO 3166-1 alpha-2 code, or the code itself
 // when it names no known country
 func countryName(code string) string {
@@ -173,8 +218,8 @@ func countryName(code string) string {
 	return code
 }
 
-// topByKey is the shared body of computeTopFiles and computeTopCountries. getMap picks
-// which map to count by (Files or Countries); build turns a key, count, percent triple
+// topByKey is the shared body of computeTopFiles, computeTopCountries and computeTopApps.
+// getMap picks which map to count by (Files, Countries or Apps); build turns a key, count, percent triple
 // into the typed row the UI wants.
 func topByKey[T any](
 	candles []store.Candle,

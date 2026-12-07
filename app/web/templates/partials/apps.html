@@ -1,0 +1,30 @@
+{{define "apps"}}
+{{if .Apps.Rows}}
+<section>
+    <h2>Top Apps</h2>
+    <table>
+        <thead>
+            <tr>
+                <th>#</th>
+                <th>App</th>
+                <th>Downloads</th>
+                <th>Share</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+            {{range $i, $a := .Apps.Rows}}
+            <tr>
+                <td>{{inc $i}}</td>
+                <td>{{$a.Name}}</td>
+                <td>{{$a.Count}}</td>
+                <td>{{$a.Share}}</td>
+                <td><div class="bar-fill" style="width:{{$a.Percent}}%"></div></td>
+            </tr>
+            {{end}}
+        </tbody>
+    </table>
+    <p><small>Apps are named by the User-Agent header, using the <a href="https://github.com/opawg/user-agents-v2">OPAWG user-agents list</a>.{{if lt .Apps.WithApp .Apps.Downloads}} {{.Apps.WithApp}} of the period's {{.Apps.Downloads}} downloads have an app; the others were stored before apps were counted, or came from RLB.{{end}}</small></p>
+</section>
+{{end}}
+{{end}}

@@ -359,6 +359,36 @@ func TestConsumeRecords(t *testing.T) {
 	assert.Equal(t, []store.TailPosition{{Inode: 7, Offset: 2}, {Inode: 7, Offset: 3}}, engine.positions)
 }
 
+func TestConsumeApps(t *testing.T) {
+	line := func(sec int, ua string) string {
+		ts := time.Date(2026, time.April, 26, 21, 0, sec, 0, time.UTC)
+		return fmt.Sprintf(`10.0.0.%d - - [%s] "GET /e.mp3 HTTP/2.0" 200 4000 "cdn" "-" "%s" https "-" "-" "-" 1.250`,
+			sec, ts.Format(timeLayout), ua)
+	}
+	classify := func(ua string) useragent.Agent {
+		if strings.HasPrefix(ua, "Overcast") {
+			return useragent.Agent{Name: "Overcast", Kind: useragent.App}
+		}
+		return useragent.Agent{}
+	}
+	// the last line repeats the first listener's request for the file, which is not a new download
+	lines := []string{line(1, "Overcast/3.0"), line(2, "Overcast/3.0"), line(3, "curl-ish/1.0"),
+		strings.Replace(line(1, "Overcast/3.0"), ":01 +0000", ":40 +0000", 1)}
+	run := func(classify func(string) useragent.Agent) map[string]int {
+		filter, err := NewFilter(nil, nil, nil, nil)
+		require.NoError(t, err)
+		engine := &recordingEngine{}
+		c := &Consumer{Filter: filter, Agg: &store.Aggregator{}, Engine: engine, Counter: &Counter{MinBytes: 1}, Classify: classify}
+		c.Run(lineChan(lines...))
+		require.Len(t, engine.saved, 1)
+		assert.Equal(t, 3, engine.saved[0].Nodes[store.AllNode].Volume)
+		return engine.saved[0].Nodes[store.AllNode].Apps
+	}
+	assert.Equal(t, map[string]int{"Overcast": 2, store.UnknownApp: 1}, run(classify),
+		"each download counts under its app, an unrecognised agent under UnknownApp")
+	assert.Empty(t, run(nil), "without a classifier no app is counted")
+}
+
 func TestConsumeLocates(t *testing.T) {
 	// a stub database: one address it knows, another it does not
 	locate := func(ip string) geo.Location {

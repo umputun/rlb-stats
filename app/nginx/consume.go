@@ -173,6 +173,12 @@ func (c *Consumer) consumeLine(line string) (store.Record, store.LogRecord, line
 	rec.Counted = c.Counter.Count(&rec)
 	lr := p.ToRecord()
 	lr.Decided, lr.Counted = true, rec.Counted
+	if c.Classify != nil {
+		lr.App = rec.App
+		if lr.App == "" {
+			lr.App = store.UnknownApp
+		}
+	}
 	return rec, lr, downloadLine
 }
 

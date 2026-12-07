@@ -7,6 +7,10 @@ import (
 // AllNode is the synthetic node name aggregating stats across every destination node
 const AllNode = "all"
 
+// UnknownApp is the app name a download counts under in Info.Apps when its User-Agent
+// matches no entry of the list
+const UnknownApp = "?"
+
 // Candle contain one minute candle from log entries for that period
 type Candle struct {
 	Nodes       map[string]Info
@@ -19,6 +23,7 @@ type Info struct {
 	Files     map[string]int
 	Bytes     int64
 	Countries map[string]int
+	Apps      map[string]int `json:",omitempty"` // downloads per app name, nginx tail mode only; nil without any
 }
 
 // NewInfo create empty node information
@@ -39,6 +44,7 @@ type LogRecord struct {
 	Date     time.Time `json:"ts"`
 	Bytes    int64     `json:"bytes,omitempty"`
 	Country  string    `json:"country,omitempty"`
+	App      string    `json:"-"` // app name from the User-Agent, UnknownApp when not recognised; nginx tail mode only
 
 	// Decided marks a record whose counting is already settled by the nginx counter: Counted
 	// says whether it is a download. The aggregator then adds it as it is, without its own
@@ -62,7 +68,7 @@ func NewCandle() (c Candle) {
 	return c
 }
 
-// mergeCandles combines the per-node volumes, file counts, bytes and country counts of
+// mergeCandles combines the per-node volumes, file counts, bytes, country and app counts of
 // base and add into a single candle, keeping add's StartMinute. used to accumulate
 // multiple writes for the same minute instead of overwriting one with another.
 //
@@ -89,6 +95,12 @@ func mergeCandles(base, add Candle) Candle {
 			for country, count := range info.Countries {
 				node.Countries[country] += count
 			}
+			for app, count := range info.Apps {
+				if node.Apps == nil {
+					node.Apps = map[string]int{}
+				}
+				node.Apps[app] += count
+			}
 			merged.Nodes[name] = node
 		}
 	}
@@ -96,18 +108,24 @@ func mergeCandles(base, add Candle) Candle {
 }
 
 // Update log destination node and add same stats to AllNode. counts Volume once per call;
-// Bytes land on both the destination node and AllNode. Countries are tracked on AllNode only
-// (per-host country breakdown is not surfaced).
+// Bytes land on both the destination node and AllNode. Countries and apps are tracked on
+// AllNode only (per-host breakdowns are not surfaced).
 func (c *Candle) Update(l LogRecord) {
 	for _, nodeName := range []string{l.DestHost, AllNode} {
 		node, ok := c.Nodes[nodeName]
 		if !ok {
 			node = NewInfo()
 		}
-		if nodeName == AllNode { // files and countries kept in AllNode only
+		if nodeName == AllNode { // files, countries and apps kept in AllNode only
 			node.Files[l.FileName]++
 			if l.Country != "" {
 				node.Countries[l.Country]++
+			}
+			if l.App != "" {
+				if node.Apps == nil {
+					node.Apps = map[string]int{}
+				}
+				node.Apps[l.App]++
 			}
 		}
 		node.Volume++
