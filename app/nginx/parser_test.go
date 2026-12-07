@@ -157,6 +157,15 @@ func TestParseEdgeCases(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:    "time zone offset beyond a day",
+			line:    `10.0.0.1 - - [26/Apr/2026:21:52:30 +2400] "GET /a.mp3 HTTP/2.0" 200 100 "cdn" "-" "x" https "-" "-" "-"`,
+			wantErr: true,
+		},
+		{
+			name: "largest real offset is fine",
+			line: `10.0.0.1 - - [26/Apr/2026:21:52:30 +1400] "GET /a.mp3 HTTP/2.0" 200 100 "cdn" "-" "x" https "-" "-" "-"`,
+		},
+		{
 			name:    "malformed time",
 			line:    `10.0.0.1 - - [notatime] "GET /a.mp3 HTTP/2.0" 200 100 "cdn" "-" "x" https "-" "-" "-"`,
 			wantErr: true,

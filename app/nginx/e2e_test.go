@@ -27,6 +27,13 @@ func (e *collectingEngine) Save(c store.Candle) error {
 	return nil
 }
 
+func (e *collectingEngine) SaveMany(cs []store.Candle) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.saved = append(e.saved, cs...)
+	return nil
+}
+
 // TestEndToEndUmputunSample is the regression anchor for the whole PR: umputun's seven
 // real log lines (with the three CF fields appended as the plan requires) go through
 // the exact pipeline main.go wires -- tailer stand-in → parser → filter → aggregator →

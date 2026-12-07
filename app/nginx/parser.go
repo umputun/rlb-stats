@@ -72,6 +72,11 @@ func Parse(line string) (Parsed, error) {
 	if err != nil {
 		return Parsed{}, fmt.Errorf("parse time %q: %w", g["time"], err)
 	}
+	// time.Parse accepts offsets up to ±24:60, but a candle holding one of a day or more
+	// cannot be encoded to JSON, and a save that fails on it loses every candle saved with it
+	if _, offset := t.Zone(); offset <= -24*3600 || offset >= 24*3600 {
+		return Parsed{}, fmt.Errorf("%w: time zone offset out of range in %q", ErrBadLine, g["time"])
+	}
 
 	status, err := strconv.Atoi(g["status"])
 	if err != nil {
