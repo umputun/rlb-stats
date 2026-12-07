@@ -11,7 +11,10 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-var bucket = []byte("stats")
+var (
+	bucket     = []byte("stats")
+	tailBucket = []byte("tail") // TailPosition per log path
+)
 
 // Bolt implements store.Engine with boltdb
 type Bolt struct {
@@ -26,8 +29,12 @@ func NewBolt(dbFile string) (*Bolt, error) {
 		return nil, err
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		_, e := tx.CreateBucketIfNotExists(bucket)
-		return e
+		for _, name := range [][]byte{bucket, tailBucket} {
+			if _, e := tx.CreateBucketIfNotExists(name); e != nil {
+				return e
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -44,15 +51,17 @@ func (s *Bolt) Close() error {
 // keys are decimal Unix timestamps; lexicographic ordering matches numeric ordering
 // because all timestamps since 1973 are 10 digits (remains true until 2286).
 func (s *Bolt) Save(candle Candle) (err error) {
-	return s.SaveMany([]Candle{candle})
+	return s.SaveMany([]Candle{candle}, "", TailPosition{})
 }
 
 // SaveMany stores candles in one transaction, so a backlog of minutes costs one disk sync
-// instead of one per minute. Each candle is merged as Save does. An error before the commit
-// stores none of them; an error from the commit's final sync may leave them stored, so
-// a caller must not save them again.
-func (s *Bolt) SaveMany(candles []Candle) error {
-	if len(candles) == 0 {
+// instead of one per minute. Each candle is merged as Save does. With a non-empty logPath
+// the same transaction records pos as how far that log has been counted, so the position
+// and the counts never disagree after a crash. An error before the commit stores nothing;
+// an error from the commit's final sync may leave everything stored, so a caller must not
+// save the same candles again.
+func (s *Bolt) SaveMany(candles []Candle, logPath string, pos TailPosition) error {
+	if len(candles) == 0 && logPath == "" {
 		return nil
 	}
 	err := s.db.Update(func(tx *bolt.Tx) error {
@@ -62,13 +71,36 @@ func (s *Bolt) SaveMany(candles []Candle) error {
 				return err
 			}
 		}
-		return nil
+		if logPath == "" {
+			return nil
+		}
+		pos.SavedAt = time.Now()
+		jpos, err := json.Marshal(pos)
+		if err != nil {
+			return err
+		}
+		return tx.Bucket(tailBucket).Put([]byte(logPath), jpos)
 	})
 	if err != nil {
 		return err
 	}
-	log.Printf("[DEBUG] saved %d candle(s), last StartMinute=%v", len(candles), candles[len(candles)-1].StartMinute.Unix())
+	if len(candles) > 0 {
+		log.Printf("[DEBUG] saved %d candle(s), last StartMinute=%v", len(candles), candles[len(candles)-1].StartMinute.Unix())
+	}
 	return nil
+}
+
+// TailPosition returns how far logPath has been counted, and false when it has no record
+func (s *Bolt) TailPosition(logPath string) (pos TailPosition, ok bool, err error) {
+	err = s.db.View(func(tx *bolt.Tx) error {
+		v := tx.Bucket(tailBucket).Get([]byte(logPath))
+		if v == nil {
+			return nil
+		}
+		ok = true
+		return json.Unmarshal(v, &pos)
+	})
+	return pos, ok, err
 }
 
 // putCandle writes one candle under its minute key, merging it with any candle already

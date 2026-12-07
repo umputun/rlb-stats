@@ -2,6 +2,8 @@ package nginx
 
 import (
 	"bufio"
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -27,7 +29,7 @@ func (e *collectingEngine) Save(c store.Candle) error {
 	return nil
 }
 
-func (e *collectingEngine) SaveMany(cs []store.Candle) error {
+func (e *collectingEngine) SaveMany(cs []store.Candle, _ string, _ store.TailPosition) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.saved = append(e.saved, cs...)
@@ -51,13 +53,13 @@ func TestEndToEndUmputunSample(t *testing.T) {
 	require.NoError(t, err)
 	defer logFile.Close()
 
-	lines := make(chan string, 16)
+	var texts []string
 	scanner := bufio.NewScanner(logFile)
 	for scanner.Scan() {
-		lines <- scanner.Text()
+		texts = append(texts, scanner.Text())
 	}
 	require.NoError(t, scanner.Err())
-	close(lines)
+	lines := lineChan(texts...)
 
 	filter, err := NewFilter(
 		nil,               // Methods: default (GET only)
@@ -69,17 +71,14 @@ func TestEndToEndUmputunSample(t *testing.T) {
 
 	agg := &store.Aggregator{}
 	engine := &collectingEngine{}
-	Consume(lines, filter, agg, engine)
+	Consume(lines, filter, agg, engine, "")
 
 	// all seven lines are in minute 21:52; the aggregator only emits a candle on minute
-	// change, so Save was NOT called during Consume. Flushing is what gets the candle out,
-	// mirroring main.go's SIGTERM shutdown ordering. If the shutdown ordering were wrong
-	// the candle would be lost — this is the integration check for that path too.
-	assert.Empty(t, engine.saved, "no minute boundary crossed, aggregator must hold the candle")
-
-	candle, ok := agg.Flush()
-	require.True(t, ok, "aggregator must have buffered the seven lines")
-	require.NoError(t, engine.Save(candle))
+	// change, so the candle comes out when Consume flushes the aggregator after its input
+	// closes, as it does on SIGTERM. If that flush were missing the candle would be lost;
+	// this is the integration check for that path too.
+	_, held := agg.Flush()
+	assert.False(t, held, "Consume flushed the aggregator when its input closed")
 
 	require.Len(t, engine.saved, 1)
 	c := engine.saved[0]
@@ -125,23 +124,83 @@ func TestEndToEndUmputunSample(t *testing.T) {
 // detect the regression it claims to.
 func TestEndToEndRegressionDedupUsesCFIP(t *testing.T) {
 	// just the two mp3 lines, nothing else
-	lines := make(chan string, 2)
-	lines <- `108.162.220.92 - - [26/Apr/2026:21:52:32 +0000] "GET /rt_podcast1010.mp3 HTTP/2.0" 206 2097152 "cdn.radio-t.com" "-" "Podcasts/4025.510.6 CFNetwork/3860.500.112 Darwin/25.4.0" https "31.46.245.136" "DE" "bytes=0-2097151"`
-	lines <- `108.162.220.92 - - [26/Apr/2026:21:52:32 +0000] "GET /rt_podcast1010.mp3 HTTP/2.0" 200 139264 "cdn.radio-t.com" "-" "atc/1.0 watchOS/26.3" https "109.196.194.69" "PL" "-"`
-	close(lines)
+	lines := lineChan(
+		`108.162.220.92 - - [26/Apr/2026:21:52:32 +0000] "GET /rt_podcast1010.mp3 HTTP/2.0" 206 2097152 "cdn.radio-t.com" "-" "Podcasts/4025.510.6 CFNetwork/3860.500.112 Darwin/25.4.0" https "31.46.245.136" "DE" "bytes=0-2097151"`,
+		`108.162.220.92 - - [26/Apr/2026:21:52:32 +0000] "GET /rt_podcast1010.mp3 HTTP/2.0" 200 139264 "cdn.radio-t.com" "-" "atc/1.0 watchOS/26.3" https "109.196.194.69" "PL" "-"`,
+	)
 
 	filter, err := NewFilter(nil, []int{200, 206}, []string{"*.mp3"}, nil)
 	require.NoError(t, err)
 	agg := &store.Aggregator{}
 	engine := &collectingEngine{}
-	Consume(lines, filter, agg, engine)
+	Consume(lines, filter, agg, engine, "")
 
-	candle, ok := agg.Flush()
-	require.True(t, ok)
-	require.NoError(t, engine.Save(candle))
-
+	require.Len(t, engine.saved, 1, "the minute is saved when Consume flushes the aggregator")
 	c := engine.saved[0]
 	assert.Equal(t, 2, c.Nodes[store.AllNode].Volume,
 		"two distinct CF client IPs behind the same CF edge → two downloads; "+
 			"if this collapsed to 1 the parser is using remote_addr instead of cf_connecting_ip")
+}
+
+// TestEndToEndRestartResumes runs tailer, consumer and bolt store, stops them, appends to
+// the log while they are down and starts them again from the saved position, as main.go
+// does. Every line must be counted exactly once: without the saved position the second run
+// would either skip the lines written while it was down (start at the end) or count the
+// first run's lines again (start at the beginning).
+func TestEndToEndRestartResumes(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "access.log")
+	dbPath := filepath.Join(dir, "stats.bd")
+	filter, err := NewFilter(nil, nil, nil, nil)
+	require.NoError(t, err)
+
+	appendMinutes := func(from, to int) {
+		f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		require.NoError(t, err)
+		for m := from; m < to; m++ {
+			_, err = fmt.Fprintf(f, "%s\n%s\n", minuteLine(m, "10.0.0.1"), minuteLine(m, "10.0.0.2"))
+			require.NoError(t, err)
+		}
+		require.NoError(t, f.Close())
+	}
+	// run starts the pipeline, waits until the candle for minute wantMinute is stored, which
+	// happens once the line after it is read, then stops it the way SIGTERM does
+	run := func(wantMinute int) {
+		engine, err := store.NewBolt(dbPath)
+		require.NoError(t, err)
+		tl := Tailer{Path: logPath, FromStart: true, PollInterval: 10 * time.Millisecond}
+		if pos, ok, perr := engine.TailPosition(logPath); perr == nil && ok {
+			tl.Start = &pos
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		lines := make(chan Line, 16)
+		var wg sync.WaitGroup
+		wg.Go(func() { tl.Run(ctx, lines) })
+		wg.Go(func() { Consume(lines, filter, &store.Aggregator{}, engine, logPath) })
+		want := time.Date(2026, time.April, 26, 21, wantMinute, 0, 0, time.UTC)
+		require.Eventually(t, func() bool {
+			_, newest, terr := engine.TimeRange(context.Background())
+			return terr == nil && !newest.Before(want)
+		}, 2*time.Second, 10*time.Millisecond)
+		cancel()
+		wg.Wait()
+		require.NoError(t, engine.Close())
+	}
+
+	appendMinutes(0, 3)
+	run(1)              // minutes 0 and 1 stored as read, minute 2 flushed on stop
+	appendMinutes(3, 6) // written while rlb-stats is down
+	run(4)              // resumes after minute 2: minutes 3-4 stored as read, 5 flushed on stop
+	run(5)              // nothing new: a restart with no new lines changes nothing
+
+	engine, err := store.NewBolt(dbPath)
+	require.NoError(t, err)
+	defer engine.Close()
+	candles, err := engine.Load(context.Background(), time.Date(2026, time.April, 26, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, time.April, 27, 0, 0, 0, 0, time.UTC))
+	require.NoError(t, err)
+	require.Len(t, candles, 6)
+	for m, c := range candles {
+		assert.Equal(t, 2, c.Nodes[store.AllNode].Volume, "minute %d counted exactly once", m)
+	}
 }

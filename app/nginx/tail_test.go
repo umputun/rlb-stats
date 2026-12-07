@@ -2,24 +2,35 @@ package nginx
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/umputun/rlb-stats/app/store"
 )
 
 // collect runs t.Run in a goroutine and returns a function that stops it and returns
 // everything received so far. Tailer is started with a small poll interval so tests
 // finish in well under the default 500 ms.
-func startTailer(t *testing.T, path string, fromStart bool) (ctx context.Context, cancel context.CancelFunc, lines chan string, wait func()) {
+func startTailer(t *testing.T, path string, fromStart bool) (ctx context.Context, cancel context.CancelFunc, lines chan Line, wait func()) {
+	t.Helper()
+	return startTailerAt(t, Tailer{Path: path, FromStart: fromStart})
+}
+
+// startTailerAt runs tl with a short poll interval, like startTailer
+func startTailerAt(t *testing.T, tl Tailer) (ctx context.Context, cancel context.CancelFunc, lines chan Line, wait func()) {
 	t.Helper()
 	ctx, cancel = context.WithCancel(context.Background())
-	lines = make(chan string, 64)
-	tl := Tailer{Path: path, FromStart: fromStart, PollInterval: 20 * time.Millisecond}
+	lines = make(chan Line, 64)
+	tl.PollInterval = 20 * time.Millisecond
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		tl.Run(ctx, lines)
@@ -28,7 +39,7 @@ func startTailer(t *testing.T, path string, fromStart bool) (ctx context.Context
 	return ctx, cancel, lines, wait
 }
 
-func collectUntil(t *testing.T, lines chan string, want int, deadline time.Duration) []string {
+func collectUntil(t *testing.T, lines chan Line, want int, deadline time.Duration) []string {
 	t.Helper()
 	got := make([]string, 0, want)
 	timeout := time.After(deadline)
@@ -38,7 +49,7 @@ func collectUntil(t *testing.T, lines chan string, want int, deadline time.Durat
 			if !ok {
 				return got
 			}
-			got = append(got, line)
+			got = append(got, line.Text)
 		case <-timeout:
 			return got
 		}
@@ -123,11 +134,11 @@ func TestCheckRotationDrainsOldFdOnInodeChange(t *testing.T) {
 	st := &tailState{}
 	require.NoError(t, tl.open(st))
 
-	out := make(chan string, 8)
+	out := make(chan Line, 8)
 
 	// 1. baseline drain: reads "one\n" and reaches EOF
 	require.True(t, tl.drain(ctx, st, out))
-	assert.Equal(t, "one", <-out)
+	assert.Equal(t, "one", (<-out).Text)
 
 	// 2. the race window: write a late line to the (still open) old inode, THEN rotate
 	oldF, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
@@ -148,7 +159,7 @@ func TestCheckRotationDrainsOldFdOnInodeChange(t *testing.T) {
 	close(out)
 	var got []string
 	for line := range out {
-		got = append(got, line)
+		got = append(got, line.Text)
 	}
 	assert.Equal(t, []string{"late-on-old-fd", "post-rotate"}, got,
 		"late write to old inode must drain before reopen; new inode must then stream")
@@ -321,4 +332,283 @@ func TestTailerSurvivesMissingFileAtStartup(t *testing.T) {
 
 	got := collectUntil(t, lines, 1, 2*time.Second)
 	assert.Equal(t, []string{"hello"}, got)
+}
+
+// inodeOf returns the inode of path
+func inodeOf(t *testing.T, path string) uint64 {
+	t.Helper()
+	fi, err := os.Stat(path)
+	require.NoError(t, err)
+	return fileInode(fi)
+}
+
+func TestTailerReportsLineEnds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "access.log")
+	require.NoError(t, os.WriteFile(path, []byte("one\ntwo\r\nthree\n"), 0o600))
+	_, cancel, lines, wait := startTailer(t, path, true)
+	defer wait()
+	defer cancel()
+	inode, head := inodeOf(t, path), firstLineHash("one\n")
+	for _, want := range []Line{{Text: "one", Inode: inode, Head: head, End: 4}, {Text: "two", Inode: inode, Head: head, End: 9},
+		{Text: "three", Inode: inode, Head: head, End: 15}} {
+		select {
+		case got := <-lines:
+			assert.Equal(t, want, got)
+		case <-time.After(time.Second):
+			t.Fatalf("no line %q", want.Text)
+		}
+	}
+}
+
+// firstLineHash is what headOf returns for a file starting with line
+func firstLineHash(line string) string {
+	sum := sha256.Sum256([]byte(line))
+	return hex.EncodeToString(sum[:8])
+}
+
+// collectLines reads n lines from lines or fails the test after a second
+func collectLines(t *testing.T, lines chan Line, n int) []Line {
+	t.Helper()
+	var got []Line
+	for range n {
+		select {
+		case l := <-lines:
+			got = append(got, l)
+		case <-time.After(time.Second):
+			t.Fatalf("got only %v", got)
+		}
+	}
+	return got
+}
+
+// setMtime sets path's modification time to at
+func setMtime(t *testing.T, path string, at time.Time) {
+	t.Helper()
+	require.NoError(t, os.Chtimes(path, at, at))
+}
+
+func TestTailerResumes(t *testing.T) {
+	saved := time.Now().Add(-time.Hour) // when the earlier run stored its position
+
+	t.Run("same file, at the saved offset", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "access.log")
+		require.NoError(t, os.WriteFile(path, []byte("a\nb\nc\n"), 0o600))
+		_, cancel, lines, wait := startTailerAt(t, Tailer{Path: path,
+			Start: &store.TailPosition{Inode: inodeOf(t, path), Offset: 4, Head: firstLineHash("a\n"), SavedAt: saved}})
+		defer wait()
+		defer cancel()
+		assert.Equal(t, []string{"c"}, collectUntil(t, lines, 1, time.Second))
+	})
+
+	t.Run("same file truncated below the offset, from its beginning", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "access.log")
+		require.NoError(t, os.WriteFile(path, []byte("x\n"), 0o600))
+		_, cancel, lines, wait := startTailerAt(t, Tailer{Path: path, Start: &store.TailPosition{Inode: inodeOf(t, path), Offset: 400}})
+		defer wait()
+		defer cancel()
+		assert.Equal(t, []string{"x"}, collectUntil(t, lines, 1, time.Second))
+	})
+
+	t.Run("same file truncated and grown back past the offset, from its beginning", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "access.log")
+		require.NoError(t, os.WriteFile(path, []byte("aaaa\nbbbb\n"), 0o600))
+		inode := inodeOf(t, path)
+		// copytruncate or `: > access.log` keeps the inode
+		require.NoError(t, os.WriteFile(path, []byte("new1 line\nnew2 line\n"), 0o600))
+		require.Equal(t, inode, inodeOf(t, path))
+		_, cancel, lines, wait := startTailerAt(t, Tailer{Path: path,
+			Start: &store.TailPosition{Inode: inode, Offset: 10, Head: firstLineHash("aaaa\n"), SavedAt: saved}})
+		defer wait()
+		defer cancel()
+		assert.Equal(t, []string{"new1 line", "new2 line"}, collectUntil(t, lines, 2, time.Second))
+	})
+
+	t.Run("rotated, rest of the rotated file then the new one", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "access.log")
+		require.NoError(t, os.WriteFile(path, []byte("a\nb\nc\n"), 0o600))
+		oldInode := inodeOf(t, path)
+		require.NoError(t, os.Rename(path, path+".1"))
+		require.NoError(t, os.WriteFile(path, []byte("d\n"), 0o600))
+		_, cancel, lines, wait := startTailerAt(t, Tailer{Path: path,
+			Start: &store.TailPosition{Inode: oldInode, Offset: 2, Head: firstLineHash("a\n"), SavedAt: saved}})
+		defer wait()
+		defer cancel()
+		assert.Equal(t, []Line{{Text: "b", Inode: oldInode, Head: firstLineHash("a\n"), End: 4},
+			{Text: "c", Inode: oldInode, Head: firstLineHash("a\n"), End: 6},
+			{Text: "d", Inode: inodeOf(t, path), Head: firstLineHash("d\n"), End: 2}}, collectLines(t, lines, 3))
+	})
+
+	t.Run("rotated twice, every generation written since the save", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "access.log")
+		require.NoError(t, os.WriteFile(path, []byte("a\nb\n"), 0o600))
+		oldInode := inodeOf(t, path)
+		require.NoError(t, os.Rename(path, path+".2")) // rotated twice: X is now .2
+		require.NoError(t, os.WriteFile(path+".1", []byte("y1\ny2\n"), 0o600))
+		require.NoError(t, os.WriteFile(path, []byte("z1\n"), 0o600))
+		require.NoError(t, os.WriteFile(path+".3", []byte("old\n"), 0o600)) // rotated out before the save
+		setMtime(t, path+".3", saved.Add(-time.Hour))
+		setMtime(t, path+".2", saved.Add(10*time.Minute))
+		setMtime(t, path+".1", saved.Add(20*time.Minute))
+		_, cancel, lines, wait := startTailerAt(t, Tailer{Path: path,
+			Start: &store.TailPosition{Inode: oldInode, Offset: 2, Head: firstLineHash("a\n"), SavedAt: saved}})
+		defer wait()
+		defer cancel()
+		assert.Equal(t, []string{"b", "y1", "y2", "z1"}, collectUntil(t, lines, 4, time.Second))
+	})
+
+	t.Run("copied and truncated while stopped, the rest of the copy then the log", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "access.log")
+		require.NoError(t, os.WriteFile(path, []byte("a\nb\n"), 0o600))
+		inode := inodeOf(t, path)
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+		require.NoError(t, err)
+		_, err = f.WriteString("c\nd\n")
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		// logrotate copytruncate: copy to .1, then truncate the log in place and nginx goes on
+		content, err := os.ReadFile(path) //nolint:gosec // test file
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path+".1", content, 0o600))
+		require.NoError(t, os.WriteFile(path, []byte("e\n"), 0o600))
+		require.Equal(t, inode, inodeOf(t, path))
+		_, cancel, lines, wait := startTailerAt(t, Tailer{Path: path,
+			Start: &store.TailPosition{Inode: inode, Offset: 2, Head: firstLineHash("a\n"), SavedAt: saved}})
+		defer wait()
+		defer cancel()
+		assert.Equal(t, []string{"b", "c", "d", "e"}, collectUntil(t, lines, 4, time.Second))
+	})
+
+	t.Run("recovery stopped half way resumes it without skipping the newer generation", func(t *testing.T) {
+		// the earlier run read part of .2 and saved its position after .1 was last written
+		dir := t.TempDir()
+		path := filepath.Join(dir, "access.log")
+		require.NoError(t, os.WriteFile(path, []byte("a\nb\nc\n"), 0o600))
+		oldInode := inodeOf(t, path)
+		require.NoError(t, os.Rename(path, path+".2"))
+		require.NoError(t, os.WriteFile(path+".1", []byte("y1\ny2\n"), 0o600))
+		require.NoError(t, os.WriteFile(path, []byte("z1\n"), 0o600))
+		setMtime(t, path+".2", saved.Add(10*time.Minute))
+		setMtime(t, path+".1", saved.Add(20*time.Minute))
+		_, cancel, lines, wait := startTailerAt(t, Tailer{Path: path,
+			Start: &store.TailPosition{Inode: oldInode, Offset: 4, Head: firstLineHash("a\n"), SavedAt: time.Now()}})
+		defer wait()
+		defer cancel()
+		assert.Equal(t, []string{"c", "y1", "y2", "z1"}, collectUntil(t, lines, 4, time.Second))
+	})
+
+	t.Run("the log rotates while recovery reads the rotated file, its content is still read", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "access.log")
+		require.NoError(t, os.WriteFile(path+".1", []byte("a\nb\nc\n"), 0o600))
+		require.NoError(t, os.WriteFile(path, []byte("c1\nc2\n"), 0o600))
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		lines := make(chan Line) // unbuffered: the tailer waits on each line
+		tl := Tailer{Path: path, PollInterval: 20 * time.Millisecond,
+			Start: &store.TailPosition{Inode: inodeOf(t, path+".1"), Offset: 2, Head: firstLineHash("a\n"), SavedAt: saved}}
+		var wg sync.WaitGroup
+		wg.Go(func() { tl.Run(ctx, lines) })
+		defer wg.Wait()
+		defer cancel()
+		first := <-lines
+		require.Equal(t, "b", first.Text)
+		// logrotate runs now: .1 -> .2, the current log -> .1, a new log
+		require.NoError(t, os.Rename(path+".1", path+".2"))
+		require.NoError(t, os.Rename(path, path+".1"))
+		require.NoError(t, os.WriteFile(path, []byte("d1\n"), 0o600))
+		assert.Equal(t, []string{"c", "c1", "c2", "d1"}, collectUntil(t, lines, 4, 2*time.Second))
+	})
+
+	t.Run("an empty-file position, then copied and truncated while stopped", func(t *testing.T) {
+		// the position was saved while the log was still empty, so it has no first line
+		path := filepath.Join(t.TempDir(), "access.log")
+		require.NoError(t, os.WriteFile(path, []byte("a\nb\n"), 0o600))
+		inode := inodeOf(t, path)
+		require.NoError(t, os.WriteFile(path+".1", []byte("a\nb\n"), 0o600))
+		require.NoError(t, os.WriteFile(path, []byte("e\n"), 0o600))
+		setMtime(t, path+".1", saved.Add(10*time.Minute))
+		_, cancel, lines, wait := startTailerAt(t, Tailer{Path: path,
+			Start: &store.TailPosition{Inode: inode, Offset: 0, SavedAt: saved}})
+		defer wait()
+		defer cancel()
+		assert.Equal(t, []string{"a", "b", "e"}, collectUntil(t, lines, 3, time.Second))
+	})
+
+	t.Run("rotated file compressed, the uncompressed newer one and the new log", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "access.log")
+		require.NoError(t, os.WriteFile(path, []byte("a\nb\n"), 0o600))
+		oldInode := inodeOf(t, path)
+		require.NoError(t, os.Rename(path, filepath.Join(dir, "kept-elsewhere"))) // keeps the inode in use
+		require.NoError(t, os.WriteFile(path+".2.gz", []byte("compressed"), 0o600))
+		require.NoError(t, os.WriteFile(path+".1", []byte("y1\n"), 0o600))
+		require.NoError(t, os.WriteFile(path, []byte("z1\n"), 0o600))
+		setMtime(t, path+".2.gz", saved.Add(10*time.Minute))
+		setMtime(t, path+".1", saved.Add(20*time.Minute))
+		_, cancel, lines, wait := startTailerAt(t, Tailer{Path: path,
+			Start: &store.TailPosition{Inode: oldInode, Offset: 2, Head: firstLineHash("a\n"), SavedAt: saved}})
+		defer wait()
+		defer cancel()
+		assert.Equal(t, []string{"y1", "z1"}, collectUntil(t, lines, 2, time.Second))
+	})
+
+	t.Run("a rotated file with the saved inode but other content is read whole", func(t *testing.T) {
+		// the inode was freed and reused by a later generation, which the first line tells apart
+		path := filepath.Join(t.TempDir(), "access.log")
+		require.NoError(t, os.WriteFile(path, []byte("a\nb\n"), 0o600))
+		inode := inodeOf(t, path)
+		require.NoError(t, os.Rename(path, path+".1"))
+		require.NoError(t, os.WriteFile(path, []byte("z1\n"), 0o600))
+		_, cancel, lines, wait := startTailerAt(t, Tailer{Path: path,
+			Start: &store.TailPosition{Inode: inode, Offset: 2, Head: firstLineHash("other\n"), SavedAt: saved}})
+		defer wait()
+		defer cancel()
+		assert.Equal(t, []string{"a", "b", "z1"}, collectUntil(t, lines, 3, time.Second))
+	})
+
+	t.Run("rotated file gone, the new one from its beginning", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "access.log")
+		require.NoError(t, os.WriteFile(path, []byte("a\nb\n"), 0o600))
+		oldInode := inodeOf(t, path)
+		// moved under a name the tailer does not look at, which keeps its inode from being reused
+		require.NoError(t, os.Rename(path, filepath.Join(dir, "archived")))
+		require.NoError(t, os.WriteFile(path, []byte("d\n"), 0o600))
+		_, cancel, lines, wait := startTailerAt(t, Tailer{Path: path,
+			Start: &store.TailPosition{Inode: oldInode, Offset: 2, Head: firstLineHash("a\n"), SavedAt: saved}})
+		defer wait()
+		defer cancel()
+		assert.Equal(t, []string{"d"}, collectUntil(t, lines, 1, time.Second))
+	})
+}
+
+func TestHeadOf(t *testing.T) {
+	dir := t.TempDir()
+	for name, tc := range map[string]struct{ content, want string }{
+		"empty":            {content: "", want: ""},
+		"no complete line": {content: "partial", want: ""},
+		"first line":       {content: "one\ntwo\n", want: firstLineHash("one\n")},
+		"first line over a KiB": {content: strings.Repeat("x", 1500) + "\n",
+			want: firstLineHash(strings.Repeat("x", 1024))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(dir, name)
+			require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o600))
+			f, err := os.Open(path) //nolint:gosec // test file
+			require.NoError(t, err)
+			defer f.Close()
+			assert.Equal(t, tc.want, headOf(f))
+		})
+	}
+}
+
+func TestEndPosition(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "access.log")
+	require.NoError(t, os.WriteFile(path, []byte("one\ntwo\n"), 0o600))
+	pos, err := EndPosition(path)
+	require.NoError(t, err)
+	assert.Equal(t, store.TailPosition{Inode: inodeOf(t, path), Offset: 8, Head: firstLineHash("one\n")}, pos)
+	_, err = EndPosition(path + ".missing")
+	assert.Error(t, err)
 }

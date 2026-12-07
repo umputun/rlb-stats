@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 
 	log "github.com/go-pkgz/lgr"
 	"github.com/jessevdk/go-flags"
@@ -23,11 +27,12 @@ type opts struct {
 	// Nginx tail mode. When NginxLog is set, rlb-stats tails that file and feeds parsed
 	// records through the same aggregator and store used by /api/insert. See README for
 	// the required log_format directive.
-	NginxLog    string   `long:"nginx-log" env:"NGINX_LOG" description:"nginx access log to tail; required log_format in README"`
-	NginxMethod []string `long:"nginx-method" env:"NGINX_METHOD" env-delim:"," default:"GET" description:"HTTP methods to count; comma-separated or repeated"`
-	NginxStatus []int    `long:"nginx-status" env:"NGINX_STATUS" env-delim:"," default:"200" default:"206" description:"HTTP status codes to count; comma-separated or repeated"`
-	NginxPath   []string `long:"nginx-path" env:"NGINX_PATH" env-delim:"," default:"*.mp3" description:"path globs to count (matched on basename); comma-separated or repeated"`
-	NginxHost   []string `long:"nginx-host" env:"NGINX_HOST" env-delim:"," description:"nginx $http_host allowlist; empty = all hosts; comma-separated or repeated"`
+	NginxLog       string   `long:"nginx-log" env:"NGINX_LOG" description:"nginx access log to tail; required log_format in README"`
+	NginxMethod    []string `long:"nginx-method" env:"NGINX_METHOD" env-delim:"," default:"GET" description:"HTTP methods to count; comma-separated or repeated"`
+	NginxStatus    []int    `long:"nginx-status" env:"NGINX_STATUS" env-delim:"," default:"200" default:"206" description:"HTTP status codes to count; comma-separated or repeated"`
+	NginxPath      []string `long:"nginx-path" env:"NGINX_PATH" env-delim:"," default:"*.mp3" description:"path globs to count (matched on basename); comma-separated or repeated"`
+	NginxHost      []string `long:"nginx-host" env:"NGINX_HOST" env-delim:"," description:"nginx $http_host allowlist; empty = all hosts; comma-separated or repeated"`
+	NginxFromStart bool     `long:"nginx-from-start" env:"NGINX_FROM_START" description:"with no saved read position for the log, read it from its beginning instead of its end"`
 
 	Dbg bool `long:"dbg" env:"DEBUG" description:"debug mode"`
 }
@@ -72,15 +77,19 @@ func main() {
 		log.Printf("[INFO] tailing nginx access log %s (methods=%v status=%v path=%v host=%v)",
 			opts.NginxLog, opts.NginxMethod, opts.NginxStatus, opts.NginxPath, opts.NginxHost)
 
-		lines := make(chan string, 256)
+		tailer, logKey := newTailer(storage, opts.NginxLog, opts.NginxFromStart)
+		lines := make(chan nginx.Line, 256)
 		tailWG.Add(2)
 		go func() {
 			defer tailWG.Done()
-			nginx.Tailer{Path: opts.NginxLog}.Run(ctx, lines)
+			tailer.Run(ctx, lines)
 		}()
 		go func() {
 			defer tailWG.Done()
-			nginx.Consume(lines, filter, aggregator, storage)
+			// the tailer gets its own aggregator: one shared with /api/insert could emit tailed
+			// records in a candle saved by an insert, without moving the read position, and a
+			// crash would then count those records again
+			nginx.Consume(lines, filter, &store.Aggregator{}, storage, logKey)
 		}()
 	}
 
@@ -117,6 +126,59 @@ func main() {
 		os.Exit(1)
 	}
 	log.Printf("[INFO] rlb-stats terminated")
+}
+
+// newTailer sets up the tailer for logPath to resume where the last run stopped, using the
+// read position stored under the log's absolute path, which it also returns as the key for
+// new positions. With no stored position the tailer starts at the end of the log, or at its
+// beginning when fromStart is set, and that position is stored at once, so a crash before
+// the first save neither skips what nginx writes meanwhile nor loses the log to a rotation.
+// A log that does not exist yet is read from its beginning once it appears, since all of it
+// is new.
+func newTailer(storage tailStore, logPath string, fromStart bool) (nginx.Tailer, string) {
+	key, err := filepath.Abs(logPath)
+	if err != nil {
+		key = logPath
+	}
+	tailer := nginx.Tailer{Path: logPath, FromStart: fromStart}
+	pos, ok, err := storage.TailPosition(key)
+	switch {
+	case err != nil:
+		log.Printf("[WARN] can't read the saved position of %s, starting as if there were none: %v", key, err)
+	case ok:
+		log.Printf("[INFO] resuming %s at offset %d (inode %d)", key, pos.Offset, pos.Inode)
+		tailer.Start = &pos
+	default:
+		start, err := nginx.EndPosition(logPath)
+		if errors.Is(err, fs.ErrNotExist) {
+			log.Printf("[INFO] %s does not exist yet, it will be read from its beginning once it appears", key)
+			tailer.FromStart = true
+			break
+		}
+		if err != nil {
+			log.Printf("[WARN] can't read %s yet, it will be read from its %s once it can: %v", key,
+				map[bool]string{true: "beginning", false: "end"}[fromStart], err)
+			break
+		}
+		if fromStart {
+			log.Printf("[INFO] no saved position for %s, reading it from the beginning", key)
+			start.Offset = 0
+		}
+		// the stored copy gets its own time; this one too, so rotated files from before the
+		// start are not taken for ones written since
+		start.SavedAt = time.Now()
+		if err := storage.SaveMany(nil, key, start); err != nil {
+			log.Printf("[WARN] can't save the starting position of %s: %v", key, err)
+		}
+		tailer.Start = &start
+	}
+	return tailer, key
+}
+
+// tailStore is the part of the store newTailer uses
+type tailStore interface {
+	TailPosition(logPath string) (store.TailPosition, bool, error)
+	SaveMany(candles []store.Candle, logPath string, pos store.TailPosition) error
 }
 
 func getEngine(boltFile string) *store.Bolt {

@@ -225,10 +225,10 @@ func TestBolt_SaveMany(t *testing.T) {
 	}
 
 	require.NoError(t, s.Save(candle(0, 1)), "a candle already stored for minute 0")
-	require.NoError(t, s.SaveMany(nil), "an empty batch is a no-op")
+	require.NoError(t, s.SaveMany(nil, "", TailPosition{}), "an empty batch is a no-op")
 	// minute 0 merges with the stored candle, and minute 1 appears twice in the batch, as when
 	// a minute is split by a shutdown flush; both writes add up
-	require.NoError(t, s.SaveMany([]Candle{candle(0, 2), candle(1, 3), candle(1, 4), candle(2, 5)}))
+	require.NoError(t, s.SaveMany([]Candle{candle(0, 2), candle(1, 3), candle(1, 4), candle(2, 5)}, "", TailPosition{}))
 
 	got, err := s.Load(context.Background(), m0, m0.Add(time.Hour))
 	require.NoError(t, err)
@@ -237,4 +237,37 @@ func TestBolt_SaveMany(t *testing.T) {
 		assert.Equal(t, want, got[i].Nodes[AllNode].Volume, "minute %d volume", i)
 		assert.Equal(t, want, got[i].Nodes[AllNode].Files["/a.mp3"], "minute %d file count", i)
 	}
+}
+
+func TestBolt_TailPosition(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "stats.bd")
+	s, err := NewBolt(dbPath)
+	require.NoError(t, err)
+
+	_, ok, err := s.TailPosition("/var/log/nginx/access.log")
+	require.NoError(t, err)
+	assert.False(t, ok, "no position before the first save")
+
+	c := NewCandle()
+	c.StartMinute = time.Date(2026, 4, 26, 21, 0, 0, 0, time.UTC)
+	c.Nodes[AllNode] = Info{Volume: 1}
+	require.NoError(t, s.SaveMany([]Candle{c}, "/var/log/nginx/access.log", TailPosition{Inode: 42, Offset: 1000}))
+	require.NoError(t, s.SaveMany(nil, "/var/log/nginx/access.log", TailPosition{Inode: 42, Offset: 1500}),
+		"a position alone is saved too")
+	require.NoError(t, s.SaveMany([]Candle{c}, "", TailPosition{Inode: 1, Offset: 1}), "no path, no position")
+	require.NoError(t, s.Close())
+
+	// reopened, as after a restart
+	s, err = NewBolt(dbPath)
+	require.NoError(t, err)
+	defer s.Close()
+	pos, ok, err := s.TailPosition("/var/log/nginx/access.log")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Equal(t, uint64(42), pos.Inode)
+	assert.Equal(t, int64(1500), pos.Offset)
+	assert.WithinDuration(t, time.Now(), pos.SavedAt, time.Minute, "the save time is recorded")
+	_, ok, err = s.TailPosition("/var/log/nginx/other.log")
+	require.NoError(t, err)
+	assert.False(t, ok, "positions are kept per log path")
 }
