@@ -88,6 +88,8 @@ var validPeriods = map[string]time.Duration{
 	"24h":     24 * time.Hour,
 	"10d":     10 * 24 * time.Hour,
 	"30d":     30 * 24 * time.Hour,
+	"90d":     90 * 24 * time.Hour,
+	"1y":      365 * 24 * time.Hour,
 	periodAll: 0, // special case, uses TimeRange
 }
 
@@ -325,13 +327,14 @@ func (s *Server) buildDashboardData(r *http.Request) (*DashboardData, error) {
 		})
 	}
 
-	// compute aggregation duration for chart (~100 points)
-	chartRange := now.Sub(chartFrom)
-	aggDuration := max(chartRange.Truncate(time.Second)/100, time.Minute)
+	// histogram buckets on round clock and calendar boundaries in the server's time zone
+	step := chartStep(now.Sub(chartFrom))
 
+	chartJSON, chartRows := buildChartData(ctx, chartCandles, step, view, time.Local)
 	data := &DashboardData{
 		Summaries:   summaries,
-		ChartJSON:   buildChartData(ctx, chartCandles, aggDuration, view),
+		ChartJSON:   chartJSON,
+		ChartRows:   chartRows,
 		HeatmapJSON: buildHeatmapData(computeHeatmap(chartCandles, view)),
 		Period:      period,
 		Node:        node,

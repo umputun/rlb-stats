@@ -508,7 +508,7 @@ func TestBuildChartData(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			result := buildChartData(context.Background(), tc.candles, tc.aggDuration, store.AllNode)
+			result, _ := buildChartData(context.Background(), tc.candles, tc.aggDuration, store.AllNode, time.UTC)
 			tc.checks(t, string(result))
 		})
 	}
@@ -676,4 +676,188 @@ func TestTemplateRender(t *testing.T) {
 	assert.Contains(t, html, `aria-current="true"`) // active period button
 	assert.Contains(t, html, "chart-data")          // chart JSON container
 	assert.Contains(t, html, "heatmap-data")        // heatmap JSON container
+}
+
+func TestBuildChartDataRows(t *testing.T) {
+	candles := []store.Candle{
+		{StartMinute: time.Date(2026, 12, 5, 21, 0, 0, 0, time.UTC),
+			Nodes: map[string]store.Info{"all": {Volume: 10, Bytes: 2048}, "cdn": {Volume: 6, Bytes: 1024}}},
+		{StartMinute: time.Date(2026, 12, 6, 9, 30, 0, 0, time.UTC),
+			Nodes: map[string]store.Info{"all": {Volume: 3, Bytes: 512}}},
+	}
+
+	t.Run("hourly buckets, newest first, with time of day", func(t *testing.T) {
+		_, rows := buildChartData(context.Background(), candles, time.Hour, store.AllNode, time.UTC)
+		assert.Equal(t, []ChartRow{
+			{Start: "2026-12-06T09:00:00Z", Label: "2026-12-06 09:00", Count: 3, HumanBytes: "512 B"},
+			{Start: "2026-12-05T21:00:00Z", Label: "2026-12-05 21:00", Count: 10, HumanBytes: "2.00 KB"},
+		}, rows)
+	})
+
+	t.Run("daily buckets start at midnight and show the date only", func(t *testing.T) {
+		_, rows := buildChartData(context.Background(), candles, 24*time.Hour, store.AllNode, time.UTC)
+		assert.Equal(t, []ChartRow{
+			{Start: "2026-12-06T00:00:00Z", Label: "2026-12-06", DateOnly: true, Count: 3, HumanBytes: "512 B"},
+			{Start: "2026-12-05T00:00:00Z", Label: "2026-12-05", DateOnly: true, Count: 10, HumanBytes: "2.00 KB"},
+		}, rows)
+	})
+
+	t.Run("weekly buckets start on Monday", func(t *testing.T) {
+		// 5 and 6 December 2026 are a Saturday and a Sunday of the week starting Monday 30 November
+		_, rows := buildChartData(context.Background(), candles, 7*24*time.Hour, store.AllNode, time.UTC)
+		assert.Equal(t, []ChartRow{{Start: "2026-11-30T00:00:00Z", Label: "2026-11-30", DateOnly: true, Count: 13,
+			HumanBytes: "2.50 KB"}}, rows)
+	})
+
+	t.Run("one node's rows count that node only", func(t *testing.T) {
+		_, rows := buildChartData(context.Background(), candles, time.Hour, "cdn", time.UTC)
+		require.Len(t, rows, 2)
+		assert.Equal(t, 0, rows[0].Count, "the newer bucket has no cdn traffic")
+		assert.Equal(t, 6, rows[1].Count)
+		assert.Equal(t, "1.00 KB", rows[1].HumanBytes)
+	})
+}
+
+func TestChartStep(t *testing.T) {
+	day := 24 * time.Hour
+	tests := []struct {
+		span, want time.Duration
+	}{
+		{span: time.Hour, want: time.Minute},
+		{span: 12 * time.Hour, want: 10 * time.Minute},
+		{span: day, want: 15 * time.Minute},
+		{span: 10 * day, want: 2 * time.Hour},
+		{span: 30 * day, want: 6 * time.Hour},
+		{span: 90 * day, want: day},
+		{span: 365 * day, want: 7 * day},
+		{span: 5 * 365 * day, want: 30 * day},
+		{span: 50 * 365 * day, want: 30 * day},
+	}
+	for _, tc := range tests {
+		t.Run(tc.span.String(), func(t *testing.T) {
+			step := chartStep(tc.span)
+			assert.Equal(t, tc.want, step)
+			if tc.span <= 10*365*day {
+				assert.LessOrEqual(t, int(tc.span/step), maxChartBars)
+			}
+		})
+	}
+}
+
+func TestBucketStart(t *testing.T) {
+	chicago, err := time.LoadLocation("America/Chicago")
+	require.NoError(t, err)
+	// 23:40 UTC on Sunday 6 December 2026 is 17:40 the same day in Chicago
+	ts := time.Date(2026, 12, 6, 23, 40, 0, 0, time.UTC)
+	tests := []struct {
+		step time.Duration
+		loc  *time.Location
+		want time.Time
+	}{
+		{step: 15 * time.Minute, loc: time.UTC, want: time.Date(2026, 12, 6, 23, 30, 0, 0, time.UTC)},
+		{step: 6 * time.Hour, loc: time.UTC, want: time.Date(2026, 12, 6, 18, 0, 0, 0, time.UTC)},
+		{step: 6 * time.Hour, loc: chicago, want: time.Date(2026, 12, 6, 12, 0, 0, 0, chicago)},
+		{step: 24 * time.Hour, loc: time.UTC, want: time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)},
+		{step: 24 * time.Hour, loc: chicago, want: time.Date(2026, 12, 6, 0, 0, 0, 0, chicago)},
+		{step: 7 * 24 * time.Hour, loc: time.UTC, want: time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)},
+		{step: 30 * 24 * time.Hour, loc: time.UTC, want: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.step.String()+" "+tc.loc.String(), func(t *testing.T) {
+			got := bucketStart(ts, tc.step, tc.loc)
+			assert.True(t, tc.want.Equal(got), "want %s, got %s", tc.want, got)
+		})
+	}
+}
+
+func TestBucketStartClockChanges(t *testing.T) {
+	load := func(name string) *time.Location {
+		loc, err := time.LoadLocation(name)
+		require.NoError(t, err)
+		return loc
+	}
+	amsterdam, chicago, santiago := load("Europe/Amsterdam"), load("America/Chicago"), load("America/Santiago")
+	kathmandu, chatham := load("Asia/Kathmandu"), load("Pacific/Chatham")
+	tests := []struct {
+		name string
+		t    time.Time
+		step time.Duration
+		want time.Time
+	}{
+		{name: "6h after clocks go forward, Amsterdam", t: time.Date(2026, 3, 29, 7, 30, 0, 0, amsterdam),
+			step: 6 * time.Hour, want: time.Date(2026, 3, 29, 6, 0, 0, 0, amsterdam)},
+		{name: "6h after clocks go forward, Chicago", t: time.Date(2026, 3, 8, 6, 30, 0, 0, chicago),
+			step: 6 * time.Hour, want: time.Date(2026, 3, 8, 6, 0, 0, 0, chicago)},
+		{name: "6h after clocks go back, Amsterdam", t: time.Date(2026, 10, 25, 23, 30, 0, 0, amsterdam),
+			step: 6 * time.Hour, want: time.Date(2026, 10, 25, 18, 0, 0, 0, amsterdam)},
+		{name: "2h after clocks go back, Chicago", t: time.Date(2026, 11, 1, 5, 10, 0, 0, chicago),
+			step: 2 * time.Hour, want: time.Date(2026, 11, 1, 4, 0, 0, 0, chicago)},
+		// Santiago's clocks skip from Saturday 23:59:59 to Sunday 01:00 on 6 September 2026
+		{name: "week holding a skipped midnight, Sunday", t: time.Date(2026, 9, 6, 10, 0, 0, 0, santiago),
+			step: 7 * 24 * time.Hour, want: time.Date(2026, 8, 31, 0, 0, 0, 0, santiago)},
+		{name: "week holding a skipped midnight, Wednesday", t: time.Date(2026, 9, 2, 10, 0, 0, 0, santiago),
+			step: 7 * 24 * time.Hour, want: time.Date(2026, 8, 31, 0, 0, 0, 0, santiago)},
+		{name: "day whose midnight is skipped starts at 01:00", t: time.Date(2026, 9, 6, 10, 0, 0, 0, santiago),
+			step: 24 * time.Hour, want: time.Date(2026, 9, 6, 1, 0, 0, 0, santiago)},
+		// Chicago's clocks skip 02:00-02:59 on 8 March 2026: the 02:00 bucket starts at 03:00 CDT
+		{name: "2h bucket starting in the skipped hour, Chicago", t: time.Date(2026, 3, 8, 3, 30, 0, 0, chicago),
+			step: 2 * time.Hour, want: time.Date(2026, 3, 8, 8, 0, 0, 0, time.UTC)},
+		{name: "12h bucket starting at a skipped midnight, Santiago", t: time.Date(2026, 9, 6, 1, 30, 0, 0, santiago),
+			step: 12 * time.Hour, want: time.Date(2026, 9, 6, 1, 0, 0, 0, santiago)},
+		// Amsterdam repeats 02:00-02:59 on 25 October 2026, first as CEST (00:xx UTC), then CET (01:xx UTC)
+		{name: "repeated hour, first occurrence, Amsterdam", t: time.Date(2026, 10, 25, 0, 30, 0, 0, time.UTC).In(amsterdam),
+			step: time.Hour, want: time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)},
+		{name: "repeated hour, second occurrence, Amsterdam", t: time.Date(2026, 10, 25, 1, 30, 0, 0, time.UTC).In(amsterdam),
+			step: time.Hour, want: time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)},
+		{name: "15m in the repeated hour, second occurrence, Amsterdam", t: time.Date(2026, 10, 25, 1, 40, 0, 0, time.UTC).In(amsterdam),
+			step: 15 * time.Minute, want: time.Date(2026, 10, 25, 1, 30, 0, 0, time.UTC)},
+		// Chatham's clocks jump from 02:45 +12:45 to 03:45 +13:45 on 27 September 2026
+		{name: "1h bucket whose hour starts after a gap, Chatham", t: time.Date(2026, 9, 26, 14, 5, 0, 0, time.UTC).In(chatham),
+			step: time.Hour, want: time.Date(2026, 9, 26, 14, 0, 0, 0, time.UTC)},
+		{name: "10m in a +5:45 zone follows the local clock", t: time.Date(2026, 12, 6, 10, 3, 0, 0, kathmandu),
+			step: 10 * time.Minute, want: time.Date(2026, 12, 6, 10, 0, 0, 0, kathmandu)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := bucketStart(tc.t, tc.step, tc.t.Location())
+			assert.True(t, tc.want.Equal(got), "want %s, got %s", tc.want, got)
+		})
+	}
+
+	t.Run("the hour repeated when clocks go back is one hourly bucket from its first occurrence", func(t *testing.T) {
+		first := time.Date(2026, 11, 1, 6, 30, 0, 0, time.UTC)  // 01:30 CDT
+		second := time.Date(2026, 11, 1, 7, 30, 0, 0, time.UTC) // 01:30 CST
+		want := time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC)    // 01:00 CDT
+		assert.True(t, want.Equal(bucketStart(first, time.Hour, chicago)))
+		assert.True(t, want.Equal(bucketStart(second, time.Hour, chicago)))
+	})
+
+	t.Run("chart rows never repeat or go back in time across clock changes", func(t *testing.T) {
+		// windows across the 2026 clock changes of Amsterdam, Santiago, Chicago and Chatham
+		froms := []time.Time{time.Date(2026, 3, 6, 0, 0, 0, 0, time.UTC), time.Date(2026, 3, 27, 0, 0, 0, 0, time.UTC),
+			time.Date(2026, 4, 3, 0, 0, 0, 0, time.UTC), time.Date(2026, 9, 4, 0, 0, 0, 0, time.UTC),
+			time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC), time.Date(2026, 10, 23, 0, 0, 0, 0, time.UTC),
+			time.Date(2026, 10, 30, 0, 0, 0, 0, time.UTC)}
+		for _, loc := range []*time.Location{amsterdam, chicago, santiago, kathmandu, chatham} {
+			for _, step := range chartSteps[:11] {
+				for _, from := range froms {
+					// a candle every 5 minutes for 5 days around a clock change
+					var candles []store.Candle
+					for ts := from; ts.Before(from.Add(5 * 24 * time.Hour)); ts = ts.Add(5 * time.Minute) {
+						require.False(t, bucketStart(ts, step, loc).After(ts), "%s step %s: %s maps to a later start", loc, step, ts)
+						candles = append(candles, store.Candle{StartMinute: ts, Nodes: map[string]store.Info{"all": {Volume: 1}}})
+					}
+					_, rows := buildChartData(context.Background(), candles, step, store.AllNode, loc)
+					total := 0
+					for i, r := range rows {
+						total += r.Count
+						if i > 0 {
+							require.Less(t, r.Start, rows[i-1].Start, "%s step %s from %s: row %d", loc, step, from, i)
+						}
+					}
+					require.Equal(t, len(candles), total, "%s step %s: every candle counted once", loc, step)
+				}
+			}
+		}
+	})
 }
