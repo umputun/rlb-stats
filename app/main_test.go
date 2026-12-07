@@ -180,3 +180,16 @@ func TestPruneRecordsSparesTheNewestTwoDays(t *testing.T) {
 	}))
 	assert.Empty(t, left, "with nginx tailing off nothing is restored, so retention follows the clock")
 }
+
+func TestNewConsumerCloudflare(t *testing.T) {
+	s, err := store.NewBolt(filepath.Join(t.TempDir(), "stats.bd"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+	filter, err := nginx.NewFilter(nil, nil, nil, nil)
+	require.NoError(t, err)
+	for _, cf := range []bool{false, true} {
+		c, err := newConsumer(s, filter, "", 1, cf)
+		require.NoError(t, err)
+		assert.Equal(t, cf, c.Cloudflare)
+	}
+}

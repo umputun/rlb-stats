@@ -49,6 +49,11 @@ func consume(in <-chan Line, filter Filter, agg Aggregator, engine Saver, logPat
 	(&Consumer{Filter: filter, Agg: agg, Engine: engine, LogPath: logPath, Counter: &Counter{MinBytes: 1}}).Run(in)
 }
 
+// consumeCF runs consume for nginx behind Cloudflare, trusting its client IP and country headers
+func consumeCF(in <-chan Line, filter Filter, agg Aggregator, engine Saver) {
+	(&Consumer{Filter: filter, Agg: agg, Engine: engine, Counter: &Counter{MinBytes: 1}, Cloudflare: true}).Run(in)
+}
+
 // lineChan returns a closed channel holding texts as lines of one file (inode 7), with the
 // end offsets they would have in it
 func lineChan(texts ...string) chan Line {
@@ -316,7 +321,7 @@ func TestConsumeRecords(t *testing.T) {
 	filter, err := NewFilter(nil, nil, nil, nil)
 	require.NoError(t, err)
 	c := &Consumer{Filter: filter, Agg: &store.Aggregator{}, Engine: engine, LogPath: "/var/log/access.log",
-		Counter:  &Counter{MinBytes: 1000},
+		Cloudflare: true, Counter: &Counter{MinBytes: 1000},
 		Listener: func(ip, userAgent string) string { return "id:" + ip + ":" + userAgent[:8] },
 		Classify: func(string) useragent.Agent {
 			return useragent.Agent{Name: "Overcast", Kind: useragent.App, Category: "mobile"}

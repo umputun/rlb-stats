@@ -39,6 +39,7 @@ type opts struct {
 	NginxHost      []string      `long:"nginx-host" env:"NGINX_HOST" env-delim:"," description:"nginx $http_host allowlist; empty = all hosts; comma-separated or repeated"`
 	NginxMinBytes  int64         `long:"nginx-min-bytes" env:"NGINX_MIN_BYTES" default:"1048576" description:"bytes one listener must receive of a file within 24 hours for a download"`
 	RecordsKeep    time.Duration `long:"records-keep" env:"RECORDS_KEEP" default:"9600h" description:"how long to keep per-request records, 0 for ever (minute counts are kept regardless)"`
+	NginxCF        bool          `long:"nginx-cloudflare" env:"NGINX_CLOUDFLARE" description:"take client IP and country from Cloudflare's headers; only for nginx reachable through Cloudflare alone"`
 	NginxFromStart bool          `long:"nginx-from-start" env:"NGINX_FROM_START" description:"with no saved read position for the log, read it from its beginning instead of its end"`
 
 	Dbg bool `long:"dbg" env:"DEBUG" description:"debug mode"`
@@ -86,7 +87,7 @@ func main() {
 			opts.NginxLog, opts.NginxMethod, opts.NginxStatus, opts.NginxPath, opts.NginxHost)
 
 		tailer, logKey := newTailer(storage, opts.NginxLog, opts.NginxFromStart)
-		consumer, err := newConsumer(storage, filter, logKey, opts.NginxMinBytes)
+		consumer, err := newConsumer(storage, filter, logKey, opts.NginxMinBytes, opts.NginxCF)
 		if err != nil {
 			log.Fatalf("[ERROR] can't set up the nginx consumer: %v", err)
 		}
@@ -107,9 +108,7 @@ func main() {
 		// records stay in the store when nginx tailing is turned off, and so does their retention
 		pruneRecords(storage, keep, false)
 	}
-	tailWG.Add(1)
-	go func() {
-		defer tailWG.Done()
+	tailWG.Go(func() {
 		ticker := time.NewTicker(24 * time.Hour)
 		defer ticker.Stop()
 		for {
@@ -120,7 +119,7 @@ func main() {
 				pruneRecords(storage, keep, opts.NginxLog != "")
 			}
 		}
-	}()
+	})
 
 	webServer := web.Server{
 		Engine:     storage,
@@ -214,7 +213,8 @@ type tailStore interface {
 // /api/insert never carry tailed records past the stored position; a counter with the open
 // 24-hour windows of the last run restored from its records; listener ids keyed with the
 // store's secret; and app names from the user-agent list
-func newConsumer(storage *store.Bolt, filter nginx.Filter, logKey string, minBytes int64) (*nginx.Consumer, error) {
+func newConsumer(storage *store.Bolt, filter nginx.Filter, logKey string, minBytes int64,
+	cloudflare bool) (*nginx.Consumer, error) {
 	key, err := storage.ListenerKey()
 	if err != nil {
 		return nil, fmt.Errorf("listener key: %w", err)
@@ -232,13 +232,14 @@ func newConsumer(storage *store.Bolt, filter nginx.Filter, logKey string, minByt
 		log.Printf("[INFO] restored the counting windows of %d requests from the last 24 hours", restored)
 	}
 	return &nginx.Consumer{
-		Filter:   filter,
-		Agg:      &store.Aggregator{},
-		Engine:   storage,
-		LogPath:  logKey,
-		Counter:  counter,
-		Listener: listenerID(key),
-		Classify: classifier.Classify,
+		Filter:     filter,
+		Agg:        &store.Aggregator{},
+		Engine:     storage,
+		LogPath:    logKey,
+		Counter:    counter,
+		Listener:   listenerID(key),
+		Classify:   classifier.Classify,
+		Cloudflare: cloudflare,
 	}, nil
 }
 

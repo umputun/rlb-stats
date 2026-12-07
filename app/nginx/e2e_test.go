@@ -71,7 +71,7 @@ func TestEndToEndUmputunSample(t *testing.T) {
 
 	agg := &store.Aggregator{}
 	engine := &collectingEngine{}
-	consume(lines, filter, agg, engine, "")
+	consumeCF(lines, filter, agg, engine)
 
 	// all seven lines are in minute 21:52; the aggregator only emits a candle on minute
 	// change, so the candle comes out when Consume flushes the aggregator after its input
@@ -133,13 +133,31 @@ func TestEndToEndRegressionDedupUsesCFIP(t *testing.T) {
 	require.NoError(t, err)
 	agg := &store.Aggregator{}
 	engine := &collectingEngine{}
-	consume(lines, filter, agg, engine, "")
+	consumeCF(lines, filter, agg, engine)
 
 	require.Len(t, engine.saved, 1, "the minute is saved when Consume flushes the aggregator")
 	c := engine.saved[0]
 	assert.Equal(t, 2, c.Nodes[store.AllNode].Volume,
 		"two distinct CF client IPs behind the same CF edge → two downloads; "+
 			"if this collapsed to 1 the parser is using remote_addr instead of cf_connecting_ip")
+}
+
+// TestEndToEndIgnoresCloudflareHeadersByDefault sends one client's two requests with forged
+// CF-Connecting-IP and CF-IPCountry straight to nginx: without Consumer.Cloudflare they
+// are one listener's download from $remote_addr, with no country.
+func TestEndToEndIgnoresCloudflareHeadersByDefault(t *testing.T) {
+	line := `203.0.113.7 - - [26/Apr/2026:21:52:%02d +0000] "GET /rt_podcast1010.mp3 HTTP/2.0" 200 2097152 "cdn.radio-t.com" "-" "Overcast/3.0" https "%s" "%s" "-"`
+	lines := lineChan(fmt.Sprintf(line, 1, "198.51.100.1", "DE"), fmt.Sprintf(line, 2, "198.51.100.2", "PL"))
+
+	filter, err := NewFilter(nil, []int{200, 206}, []string{"*.mp3"}, nil)
+	require.NoError(t, err)
+	engine := &collectingEngine{}
+	consume(lines, filter, &store.Aggregator{}, engine, "")
+
+	require.Len(t, engine.saved, 1)
+	all := engine.saved[0].Nodes[store.AllNode]
+	assert.Equal(t, 1, all.Volume, "forged client IPs must not split one listener into two")
+	assert.Empty(t, all.Countries, "a forged country must not be recorded")
 }
 
 // TestEndToEndRestartResumes runs tailer, consumer and bolt store, stops them, appends to

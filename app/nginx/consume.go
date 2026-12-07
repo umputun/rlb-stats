@@ -39,6 +39,9 @@ type Consumer struct {
 	Listener func(ip, userAgent string) string
 	// Classify names the app behind a user agent; nil leaves records without one
 	Classify func(userAgent string) useragent.Agent
+	// Cloudflare takes the client IP and country from Cloudflare's headers, for nginx behind
+	// Cloudflare; without it they come from $remote_addr and no country is recorded
+	Cloudflare bool
 }
 
 // Run reads lines from in until it is closed, as a Tailer closes it on ctx cancel. Each line
@@ -109,6 +112,9 @@ func (c *Consumer) consumeLine(line string) (store.Record, store.LogRecord, bool
 			log.Printf("[DEBUG] parse error: %s", err)
 		}
 		return store.Record{}, store.LogRecord{}, false
+	}
+	if c.Cloudflare {
+		p = p.TrustCloudflare()
 	}
 	if !c.Filter.Keep(p) {
 		return store.Record{}, store.LogRecord{}, false

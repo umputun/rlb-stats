@@ -2,7 +2,7 @@
 
 Download stats collector with REST interface and WEB UI. Two ingest modes:
 
-- **Nginx tail mode**: tails an nginx access log, parses each line, counts downloads and bandwidth per vhost, file and country.
+- **Nginx tail mode**: tails an nginx access log, parses each line, counts downloads and bandwidth per vhost and file, and per country behind Cloudflare with `--nginx-cloudflare`.
 - **RLB mode** (legacy): accepts individual `POST /api/insert` payloads from [RLB](https://github.com/umputun/rlb). Still supported for existing setups.
 
 ## Nginx tail mode
@@ -36,8 +36,7 @@ Open http://127.0.0.1:8080/ for the dashboard.
 
 **Field notes:**
 
-- `$http_cf_connecting_ip` is Cloudflare's real-client-IP header. Behind CF this field is essential — otherwise every "client IP" is a Cloudflare edge IP and per-IP dedup breaks. The header is **client-controlled**: a request that reaches nginx without going through Cloudflare can set it to anything, and nginx will log that value. For deployments that are not fronted by CF — or where origin is also reachable directly — restrict the origin to CF IP ranges, or hard-code `"-"` in that field position instead of logging the variable (`'"-"'` in `log_format`), otherwise clients can spoof per-request client IPs and inflate counts.
-- `$http_cf_ipcountry` is Cloudflare's two-letter country code. Requires CF "IP Geolocation" to be enabled (default on all plans). Same client-controlled caveat as above: a forged value will land in the Countries map on a non-CF-only origin.
+- `$http_cf_connecting_ip` and `$http_cf_ipcountry` are Cloudflare's client IP and country headers. rlb-stats uses them only with `--nginx-cloudflare`, meant for nginx reachable through Cloudflare alone: there `$remote_addr` is a Cloudflare edge server, and without the option clients behind one edge with the same user agent count as one listener. Any client that reaches nginx directly can send these headers with any value, so without the option the client is `$remote_addr` and no country is recorded. Country codes need Cloudflare's IP Geolocation, on by default on all plans.
 - `$http_range` is logged but not yet used; it is included so the format does not need another change when probe-vs-play analysis is added later.
 - `$request_time` is how long nginx served the request. A live stream is logged once, when the listener disconnects, so the duration is what turns that line into a listening interval. It is not yet used by the dashboard; it is in the format now because a field that is not logged cannot be recovered later. A log in the earlier format, which ends at `"$http_range"`, is still accepted; its lines count as before, with no duration. Upgrade rlb-stats before switching nginx to this format: an older binary rejects lines with the extra field, logging them only at debug level, and the tailer starts at the end of the log, so those downloads are never counted. To roll rlb-stats back, switch nginx to the earlier format first.
 
@@ -56,7 +55,7 @@ Server-side rendered using htmx 4, Pico CSS 2 and ECharts 6. Loads JS/CSS from `
 - Episodes since release: cumulative downloads of the eight newest episodes by hour since each one's first download, over 24 hours, 48 hours or 7 days, and a table of each episode's downloads at 24 hours, 48 hours and 7 days. An episode is a file first downloaded at least a day after the stored history begins whose downloads reach a fifth of the best release's over the same first hours, up to a day; this leaves out back-catalogue files and shows a new release within minutes
 - Top files with download count
 - Every view counts all nodes (nginx vhosts, or RLB destinations) together. When the data has more than one node, a selector narrows the summary, histogram and peak hours to one node, and a per-node table with downloads and bandwidth appears at the bottom; with a single node neither is shown
-- Top countries (nginx tail mode only, requires Cloudflare)
+- Top countries (nginx tail mode behind Cloudflare, with `--nginx-cloudflare`)
 - Peak hours heatmap (24h x 7 days)
 
 Period switching uses HTMX without full page reloads. Dark mode is handled by Picocss.
@@ -111,6 +110,7 @@ The multi-value `--nginx-*` flags take one value per occurrence on the command l
 | `--nginx-status` | `NGINX_STATUS` | `200,206`            | allowed status codes                                  |
 | `--nginx-path`   | `NGINX_PATH`   | `*.mp3`              | path globs matched on basename                        |
 | `--nginx-host`   | `NGINX_HOST`   | *(empty = all)*      | nginx `$http_host` allowlist                          |
+| `--nginx-cloudflare` | `NGINX_CLOUDFLARE` | `false`      | take the client IP and country from Cloudflare's headers; only for nginx reachable through Cloudflare alone |
 | `--nginx-from-start` | `NGINX_FROM_START` | `false`      | with no saved read position, read the log from its beginning instead of its end |
 | `--nginx-min-bytes` | `NGINX_MIN_BYTES` | `1048576`     | bytes one listener must receive of a file within 24 hours for a download |
 | `--records-keep` | `RECORDS_KEEP` | `9600h` (400 days)   | how long to keep per-request records, at least `48h`; `0` for ever |

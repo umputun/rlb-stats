@@ -48,12 +48,17 @@ type Parsed struct {
 	Status    int
 	Path      string
 	Host      string
-	ClientIP  string
-	Country   string
+	ClientIP  string // $remote_addr, or CF-Connecting-IP once TrustCloudflare is applied
+	Country   string // empty, or CF-IPCountry once TrustCloudflare is applied
 	UserAgent string // $http_user_agent, empty when nginx logged "-"
-	Range     string // $http_range, empty when nginx logged "-"
-	Bytes     int64
-	Date      time.Time // $time_local: when nginx finished the request and wrote the line
+
+	// Cloudflare's headers as logged. Any client that reaches nginx directly can send them,
+	// so they are used only through TrustCloudflare, for a deployment behind Cloudflare.
+	CFConnectingIP string // empty when nginx logged "-"
+	CFCountry      string // normalised by resolveCountry
+	Range          string // $http_range, empty when nginx logged "-"
+	Bytes          int64
+	Date           time.Time // $time_local: when nginx finished the request and wrote the line
 
 	// $request_time: from the first byte read from the client to the log write. Timed is
 	// false for LogFormatV1 lines and for a value that is not a duration.
@@ -105,16 +110,17 @@ func Parse(line string) (Parsed, error) {
 	}
 
 	p := Parsed{
-		Method:    method,
-		Status:    status,
-		Path:      path,
-		Host:      g["host"],
-		ClientIP:  resolveClientIP(g["cfip"], g["remote"]),
-		Country:   resolveCountry(g["cfcountry"]),
-		UserAgent: unescape(dashEmpty(g["ua"])),
-		Range:     dashEmpty(g["range"]),
-		Bytes:     bytesVal,
-		Date:      t,
+		Method:         method,
+		Status:         status,
+		Path:           path,
+		Host:           g["host"],
+		ClientIP:       g["remote"],
+		UserAgent:      unescape(dashEmpty(g["ua"])),
+		CFConnectingIP: dashEmpty(g["cfip"]),
+		CFCountry:      resolveCountry(g["cfcountry"]),
+		Range:          dashEmpty(g["range"]),
+		Bytes:          bytesVal,
+		Date:           t,
 	}
 	if g["rtime"] != "" {
 		parseDuration(&p, g["rtime"])
@@ -202,14 +208,16 @@ func splitRequest(req string) (method, path string, ok bool) {
 	return method, path, true
 }
 
-// resolveClientIP prefers the real client IP from CF-Connecting-IP; falls back to
-// $remote_addr when the header is missing or dashed. Keeps the parser usable both
-// behind Cloudflare and on a bare-metal nginx.
-func resolveClientIP(cfIP, remote string) string {
-	if cfIP != "" && cfIP != "-" {
-		return cfIP
+// TrustCloudflare returns p with the client IP and country Cloudflare sent: the IP from
+// CF-Connecting-IP when it was logged, $remote_addr otherwise, and the country from
+// CF-IPCountry. Behind Cloudflare $remote_addr is an edge server, so without this every
+// client of one edge looks the same.
+func (p Parsed) TrustCloudflare() Parsed {
+	if p.CFConnectingIP != "" {
+		p.ClientIP = p.CFConnectingIP
 	}
-	return remote
+	p.Country = p.CFCountry
+	return p
 }
 
 // resolveCountry normalises Cloudflare's CF-IPCountry: "-", "XX" (unknown) and "T1"
