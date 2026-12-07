@@ -24,7 +24,7 @@
         <tbody>
             {{range .Episodes}}
             <tr>
-                <td>{{.Name}}</td>
+                <td><a href="/episode?file={{.File | urlquery}}">{{.Name}}</a></td>
                 <td><time datetime="{{.First}}" data-local>{{.FirstLbl}}</time></td>
                 <td>{{if ge .At24 0}}{{.At24}}{{else}}&ndash;{{end}}</td>
                 <td>{{if ge .At48 0}}{{.At48}}{{else}}&ndash;{{end}}</td>

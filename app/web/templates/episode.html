@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    {{template "page-head"}}
+</head>
+<body>
+    <main class="container">
+        <p><a href="/">&larr; RLB Stats</a></p>
+        <h1>{{.Name}}</h1>
+        <section class="summary-grid">
+            <article><h3>{{.Downloads}}</h3><small>downloads</small></article>
+            <article><h3><time datetime="{{.First}}">{{.FirstLbl}}</time></h3><small>first download</small></article>
+            {{with .Listeners}}{{if .Downloads}}
+            <article><h3>{{.Unique}}</h3><small>listeners</small></article>
+            <article><h3>{{.Returning}}</h3><small>returning listeners</small></article>
+            {{end}}{{end}}
+        </section>
+        <section>
+            <h2>Downloads by day</h2>
+            <div id="episode-chart" class="chart-container" data-echarts></div>
+            <script type="application/json">{{.ChartJSON}}</script>
+        </section>
+        {{with .Listeners}}
+        <section>
+            <h2>Listeners</h2>
+            <p><small>Read at {{.ReadAt}}: {{.Downloads}} of the episode's {{.Total}} downloads by then have a request record{{if .Downloads}}, and the figures below come from those.
+            A listener is an IP address with a user agent, so one person on two networks or in two apps counts twice, and a returning listener on a new network counts as new: returning listeners read low.
+            A returning listener downloaded another episode before their first download of this one that still has a record; once older records are deleted, that can move the count either way{{end}}.</small></p>
+            {{if .Downloads}}
+            <div class="share-grid">
+                {{range .Tables}}
+                <div>
+                    <h3>{{.Title}}</h3>
+                    {{if .Rows}}
+                    <table>
+                        <tbody>
+                            {{range .Rows}}
+                            <tr>
+                                <td>{{.Name}}</td>
+                                <td>{{.Count}}</td>
+                                <td>{{printf "%.1f%%" .Share}}</td>
+                                <td><div class="bar-fill" style="width:{{printf "%.0f" .Percent}}%"></div></td>
+                            </tr>
+                            {{end}}
+                        </tbody>
+                    </table>
+                    {{else}}
+                    <p><small>None in the records.</small></p>
+                    {{end}}
+                </div>
+                {{end}}
+            </div>
+            {{end}}
+            {{if $.GeoCredit.URL}}<p><small>{{$.GeoCredit.Text}} <a href="{{$.GeoCredit.URL}}">{{$.GeoCredit.Link}}</a></small></p>{{end}}
+        </section>
+        {{end}}
+    </main>
+</body>
+</html>

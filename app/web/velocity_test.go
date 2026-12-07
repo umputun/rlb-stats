@@ -57,7 +57,7 @@ func TestBuildVelocityData(t *testing.T) {
 	d := buildVelocityData(curves, "24h")
 	assert.Equal(t, "24h", d.Horizon)
 	require.Len(t, d.Episodes, 1)
-	assert.Equal(t, EpisodeStat{Name: "rt_podcast935", First: "2026-11-03T21:00:00Z",
+	assert.Equal(t, EpisodeStat{Name: "rt_podcast935", File: "rt_podcast935.mp3", First: "2026-11-03T21:00:00Z",
 		FirstLbl: first.In(time.Local).Format("2006-01-02 15:04"), At24: -1, At48: -1, At7d: -1}, d.Episodes[0])
 
 	var opt struct {

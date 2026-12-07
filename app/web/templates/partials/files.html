@@ -15,7 +15,7 @@
             {{range $i, $f := .Files}}
             <tr>
                 <td>{{inc $i}}</td>
-                <td>{{$f.Name}}</td>
+                <td><a href="/episode?file={{base $f.Name | urlquery}}">{{$f.Name}}</a></td>
                 <td>{{$f.Count}}</td>
                 <td><div class="bar-fill" style="width:{{$f.Percent}}%"></div></td>
             </tr>
