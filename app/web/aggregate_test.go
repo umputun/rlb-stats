@@ -142,6 +142,17 @@ func TestAggregation(t *testing.T) {
 	assert.EqualValues(t, testCandles, testSlice, "candle aggregate for 1 nanosecond match with expected output")
 }
 
+func TestAggregateCandlesSumsApps(t *testing.T) {
+	candles := []store.Candle{
+		{StartMinute: time.Time{}, Nodes: map[string]store.Info{"all": {Volume: 1}}}, // stored before apps were counted
+		{StartMinute: time.Time{}.Add(time.Minute), Nodes: map[string]store.Info{"all": {Volume: 2, Apps: map[string]int{"Overcast": 2}}}},
+		{StartMinute: time.Time{}.Add(2 * time.Minute), Nodes: map[string]store.Info{"all": {Volume: 1, Apps: map[string]int{"Overcast": 1}}}},
+	}
+	got := aggregateCandles(context.Background(), candles, 5*time.Minute)
+	require.Len(t, got, 1)
+	assert.Equal(t, map[string]int{"Overcast": 3}, got[0].Nodes["all"].Apps)
+}
+
 func TestAggregateCandlesEdgeCases(t *testing.T) {
 	t.Run("cancelled context returns without processing", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())

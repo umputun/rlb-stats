@@ -100,6 +100,12 @@ func updateCandleAndDiscardTime(source store.Candle, appendix store.Candle) stor
 		for country, cnt := range appendix.Nodes[n].Countries {
 			m.Countries[country] += cnt
 		}
+		for app, cnt := range appendix.Nodes[n].Apps {
+			if m.Apps == nil {
+				m.Apps = map[string]int{}
+			}
+			m.Apps[app] += cnt
+		}
 		m.Volume += appendix.Nodes[n].Volume
 		m.Bytes += appendix.Nodes[n].Bytes
 		source.Nodes[n] = m

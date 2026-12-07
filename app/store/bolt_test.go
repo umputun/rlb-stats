@@ -55,7 +55,7 @@ func TestBolt_SaveMergesSameMinute(t *testing.T) {
 		StartMinute: minute,
 		Nodes: map[string]Info{
 			"n1":  {Volume: 2, Files: map[string]int{"a.mp3": 2}},
-			"all": {Volume: 2, Files: map[string]int{"a.mp3": 2}},
+			"all": {Volume: 2, Files: map[string]int{"a.mp3": 2}, Apps: map[string]int{"Overcast": 2}},
 		},
 	}
 	second := Candle{
@@ -63,7 +63,7 @@ func TestBolt_SaveMergesSameMinute(t *testing.T) {
 		Nodes: map[string]Info{
 			"n1":  {Volume: 1, Files: map[string]int{"a.mp3": 1}},
 			"n2":  {Volume: 3, Files: map[string]int{"b.mp3": 3}},
-			"all": {Volume: 4, Files: map[string]int{"a.mp3": 1, "b.mp3": 3}},
+			"all": {Volume: 4, Files: map[string]int{"a.mp3": 1, "b.mp3": 3}, Apps: map[string]int{"Overcast": 1, UnknownApp: 3}},
 		},
 	}
 
@@ -81,6 +81,17 @@ func TestBolt_SaveMergesSameMinute(t *testing.T) {
 	assert.Equal(t, 6, got.Nodes["all"].Volume, "all volume summed")
 	assert.Equal(t, 3, got.Nodes["all"].Files["a.mp3"])
 	assert.Equal(t, 3, got.Nodes["all"].Files["b.mp3"])
+	assert.Equal(t, map[string]int{"Overcast": 3, UnknownApp: 3}, got.Nodes["all"].Apps, "app counts summed")
+
+	later := time.Date(2026, time.December, 1, 10, 0, 0, 0, time.UTC)
+	third := Candle{StartMinute: later, Nodes: map[string]Info{"all": {Volume: 1, Files: map[string]int{"a.mp3": 1}}}}
+	fourth := Candle{StartMinute: later, Nodes: map[string]Info{"all": {Volume: 1, Apps: map[string]int{"Overcast": 1}}}}
+	require.NoError(t, s.Save(third))
+	require.NoError(t, s.Save(fourth))
+	loaded, err = s.Load(context.Background(), later, later.Add(time.Hour))
+	require.NoError(t, err)
+	require.Len(t, loaded, 1)
+	assert.Equal(t, map[string]int{"Overcast": 1}, loaded[0].Nodes["all"].Apps, "apps kept through a merge with a candle stored without them")
 }
 
 func TestBolt_SaveOverwritesCorruptEntry(t *testing.T) {

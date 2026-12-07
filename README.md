@@ -61,6 +61,7 @@ Server-side rendered using htmx 4, Pico CSS 2 and ECharts 6. Loads JS/CSS from `
 - Top files with download count
 - Every view counts all nodes (nginx vhosts, or RLB destinations) together. When the data has more than one node, a selector narrows the summary, histogram and peak hours to one node, and a per-node table with downloads and bandwidth appears at the bottom; with a single node neither is shown
 - Top countries (nginx tail mode, with `--geoip-db` or behind Cloudflare with `--nginx-cloudflare`)
+- Top apps (nginx tail mode): downloads per podcast app, browser, library or bot, named from the User-Agent header by the OPAWG list, with each one's share; downloads whose agent the list does not know are shown as Unrecognised. Apps are counted with the minute counts from this version on, so a period reaching further back says how many of its downloads have an app
 - Peak hours heatmap (24h x 7 days)
 
 Period switching uses HTMX without full page reloads. Dark mode is handled by Picocss.

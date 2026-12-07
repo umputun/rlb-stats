@@ -114,6 +114,27 @@ func TestComputeTopCountries(t *testing.T) {
 	}, got)
 }
 
+func TestComputeTopApps(t *testing.T) {
+	candles := []store.Candle{
+		{Nodes: map[string]store.Info{"all": {Volume: 5, Apps: map[string]int{"Overcast": 3, store.UnknownApp: 1, "Spotify": 1}}}},
+		{Nodes: map[string]store.Info{"all": {Volume: 3, Apps: map[string]int{"Overcast": 2, "Spotify": 1}}}},
+		{Nodes: map[string]store.Info{"all": {Volume: 4}}},                                         // stored before apps were counted
+		{Nodes: map[string]store.Info{"node1": {Volume: 100, Apps: map[string]int{"Castro": 10}}}}, // non-all ignored
+	}
+	got := computeTopApps(candles, 2)
+	assert.Equal(t, AppsData{
+		Rows: []AppStats{
+			{Name: "Overcast", Count: 5, Share: "62.5%", Percent: 100},
+			{Name: "Spotify", Count: 2, Share: "25.0%", Percent: 40},
+		},
+		WithApp: 8, Downloads: 12,
+	}, got, "shares are of the downloads with an app, all of them and not only the rows shown")
+
+	got = computeTopApps(candles[:1], 10)
+	assert.Equal(t, AppStats{Name: "Unrecognised", Count: 1, Share: "20.0%", Percent: 33}, got.Rows[1], "ties sort by name, and \"?\" comes first")
+	assert.Empty(t, computeTopApps(candles[2:3], 10).Rows, "no apps, no rows")
+}
+
 func TestComputeTopFiles(t *testing.T) {
 	tests := []struct {
 		name    string

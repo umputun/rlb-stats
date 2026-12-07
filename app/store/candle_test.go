@@ -124,6 +124,26 @@ func TestUpdateEmptyCountryIgnored(t *testing.T) {
 	assert.Empty(t, candle.Nodes["all"].Countries, "empty country must not land in map")
 }
 
+func TestUpdateCountsApps(t *testing.T) {
+	candle := NewCandle()
+	candle.Update(LogRecord{FromIP: "10.0.0.1", FileName: "/a.mp3", DestHost: "cdn.x", App: "Overcast"})
+	candle.Update(LogRecord{FromIP: "10.0.0.2", FileName: "/a.mp3", DestHost: "cdn.x", App: "Overcast"})
+	candle.Update(LogRecord{FromIP: "10.0.0.3", FileName: "/a.mp3", DestHost: "cdn.x", App: UnknownApp})
+	candle.Update(LogRecord{FromIP: "10.0.0.4", FileName: "/a.mp3", DestHost: "cdn.x"}) // an RLB insert, no app
+	assert.Equal(t, map[string]int{"Overcast": 2, UnknownApp: 1}, candle.Nodes[AllNode].Apps)
+	assert.Empty(t, candle.Nodes["cdn.x"].Apps, "apps are kept on the aggregate only")
+
+	b, err := json.Marshal(candle)
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"Apps":{"?":1,"Overcast":2}`)
+
+	rlb := NewCandle()
+	rlb.Update(LogRecord{FromIP: "10.0.0.4", FileName: "/a.mp3", DestHost: "cdn.x"})
+	b, err = json.Marshal(rlb)
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), "Apps", "a candle without apps is stored as before")
+}
+
 func TestMergeCandlesSumsBytesAndCountries(t *testing.T) {
 	a := NewCandle()
 	a.StartMinute = time.Time{}.Add(time.Minute)
@@ -132,7 +152,7 @@ func TestMergeCandlesSumsBytesAndCountries(t *testing.T) {
 	b := NewCandle()
 	b.StartMinute = time.Time{}.Add(time.Minute)
 	b.Update(LogRecord{FromIP: "2.2.2.2", FileName: "/a.mp3", DestHost: "cdn.x", Bytes: 250, Country: "DE"})
-	b.Update(LogRecord{FromIP: "3.3.3.3", FileName: "/b.mp3", DestHost: "cdn.x", Bytes: 50, Country: "US"})
+	b.Update(LogRecord{FromIP: "3.3.3.3", FileName: "/b.mp3", DestHost: "cdn.x", Bytes: 50, Country: "US", App: "Overcast"})
 
 	merged := mergeCandles(a, b)
 
@@ -143,6 +163,7 @@ func TestMergeCandlesSumsBytesAndCountries(t *testing.T) {
 	assert.Equal(t, 1, merged.Nodes["all"].Countries["DE"])
 	assert.Equal(t, 2, merged.Nodes["all"].Files["/a.mp3"])
 	assert.Equal(t, 1, merged.Nodes["all"].Files["/b.mp3"])
+	assert.Equal(t, map[string]int{"Overcast": 1}, merged.Nodes["all"].Apps)
 }
 
 func TestInfoBackwardCompat(t *testing.T) {
