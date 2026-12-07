@@ -521,7 +521,7 @@ func TestServerDashboardNodes(t *testing.T) {
 		require.Equal(t, http.StatusOK, status)
 		assert.Contains(t, body, `name="node"`)
 		// a failed request swaps nothing, so the selector goes back to the node the page shows
-		assert.Contains(t, body, `hx-on::after-request="if(!event.detail.successful)for(const o of this.options)o.selected=o.defaultSelected"`)
+		assert.Contains(t, body, `hx-on::finally:request="if(ctx.status!=='swapped'||ctx.response.status>=400)for(const o of this.options)o.selected=o.defaultSelected"`)
 		assert.Contains(t, body, `<option value="" selected>All nodes</option>`)
 		assert.Contains(t, body, `<option value="cdn.radio-t.com">cdn.radio-t.com</option>`)
 		assert.Contains(t, body, `<option value="radio-t.com">radio-t.com</option>`)
