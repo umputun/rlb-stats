@@ -231,8 +231,7 @@ func (s *Server) dashboardFragment(w http.ResponseWriter, r *http.Request) {
 func (s *Server) renderDashboard(w http.ResponseWriter, r *http.Request, tmpl string) {
 	data, err := s.buildDashboardData(r)
 	if err != nil {
-		var bre *badRequestError
-		if errors.As(err, &bre) {
+		if bre, ok := errors.AsType[*badRequestError](err); ok {
 			http.Error(w, bre.msg, http.StatusBadRequest)
 		} else {
 			log.Printf("[WARN] dashboard error, %s", err)
