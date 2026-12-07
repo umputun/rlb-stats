@@ -40,8 +40,9 @@ type ChartRow struct {
 	Start      string // bucket start as RFC 3339 in UTC, for the <time> element
 	Label      string // bucket start in the server's time zone; the page rewrites it in the viewer's
 	DateOnly   bool   // buckets of a day or longer show the date without the time
+	Partial    bool   // the bucket reaches past either end of the period, so it counts only part of it
 	Count      int
-	HumanBytes string
+	HumanBytes string // empty when the bucket has no byte count, as RLB inserts carry none
 }
 
 // FileStats holds a filename with its count and percent of max for CSS bar widths.
@@ -292,9 +293,22 @@ type echartsAxis struct {
 }
 
 type echartsBar struct {
-	Type string  `json:"type"`
-	Data [][]any `json:"data"` // [[timestamp_ms, count], ...]
+	Type string `json:"type"`
+	Data []any  `json:"data"` // [timestamp_ms, count] per bar, or an echartsBarItem for a partial one
 }
+
+// echartsBarItem is a bar with its own style, used to fade a bar that counts part of its period
+type echartsBarItem struct {
+	Value     []any            `json:"value"` // [timestamp_ms, count]
+	ItemStyle echartsItemStyle `json:"itemStyle"`
+}
+
+type echartsItemStyle struct {
+	Opacity float64 `json:"opacity"`
+}
+
+// partialBarOpacity fades the bars that count only part of their period
+const partialBarOpacity = 0.4
 
 type echartsTooltip struct {
 	Trigger string `json:"trigger"`
@@ -429,10 +443,13 @@ func dayStart(y int, m time.Month, d int, loc *time.Location) time.Time {
 // aggregate) into step-wide buckets aligned by bucketStart in loc and marshals them into an
 // ECharts bar chart option as JSON. It also returns the same buckets as table rows, newest
 // first. Buckets without candles are left out. candles must be sorted by StartMinute, as
-// store.Engine returns them. empty input still yields a valid option with an empty series;
-// only a marshal failure falls back to "{}".
+// store.Engine returns them, and lie in the period from..now. A bucket starting before from
+// counts only the part of it inside the period, and the bucket holding now is still in
+// progress: both are marked partial, faded in the chart and labelled in the table. A zero
+// from or now leaves that end unmarked. empty input still yields a valid option with an empty
+// series; only a marshal failure falls back to "{}".
 func buildChartData(ctx context.Context, candles []store.Candle, step time.Duration, node string,
-	loc *time.Location) (template.JS, []ChartRow) {
+	from, now time.Time, loc *time.Location) (template.JS, []ChartRow) {
 	type bucket struct {
 		start  time.Time
 		volume int
@@ -462,17 +479,34 @@ func buildChartData(ctx context.Context, candles []store.Candle, step time.Durat
 	if dateOnly {
 		layout = "2006-01-02"
 	}
-	data := make([][]any, 0, len(buckets))
+	var current time.Time // start of the bucket holding now, which is still in progress
+	if !now.IsZero() {
+		current = bucketStart(now, step, loc)
+	}
+	data := make([]any, 0, len(buckets))
 	rows := make([]ChartRow, len(buckets))
 	for i, b := range buckets {
-		data = append(data, []any{b.start.UnixMilli(), b.volume})
-		rows[len(buckets)-1-i] = ChartRow{
-			Start:      b.start.UTC().Format(time.RFC3339),
-			Label:      b.start.Format(layout),
-			DateOnly:   dateOnly,
-			Count:      b.volume,
-			HumanBytes: humanBytes(b.bytes),
+		// every candle is at or before now, so only the newest bucket can hold now; comparing
+		// the others too would mark a finished bucket that a clock change put after current
+		inProgress := i == len(buckets)-1 && !current.IsZero() && !b.start.Before(current)
+		partial := (!from.IsZero() && b.start.Before(from)) || inProgress
+		point := []any{b.start.UnixMilli(), b.volume}
+		if partial {
+			data = append(data, echartsBarItem{Value: point, ItemStyle: echartsItemStyle{Opacity: partialBarOpacity}})
+		} else {
+			data = append(data, point)
 		}
+		row := ChartRow{
+			Start:    b.start.UTC().Format(time.RFC3339),
+			Label:    b.start.Format(layout),
+			DateOnly: dateOnly,
+			Partial:  partial,
+			Count:    b.volume,
+		}
+		if b.bytes > 0 {
+			row.HumanBytes = humanBytes(b.bytes)
+		}
+		rows[len(buckets)-1-i] = row
 	}
 
 	opt := echartsBarOption{

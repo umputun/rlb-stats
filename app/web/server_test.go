@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -607,4 +608,51 @@ func TestServerDashboardLongPeriodsAndTable(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestServerDashboardPartialBars(t *testing.T) {
+	// a fixed midday clock keeps the fixture's candles in the buckets the assertions name
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.Local)
+	rows := func(t *testing.T, period string, candles ...time.Time) (partial []bool, body string) {
+		t.Helper()
+		engine, err := store.NewBolt(filepath.Join(t.TempDir(), "stats.bd"))
+		require.NoError(t, err)
+		for _, at := range candles {
+			// RLB candles carry no byte count
+			require.NoError(t, engine.Save(store.Candle{StartMinute: at, Nodes: map[string]store.Info{store.AllNode: {Volume: 1}}}))
+		}
+		ts := httptest.NewServer((&Server{Engine: engine, Aggregator: &store.Aggregator{}, now: func() time.Time { return now }}).routes())
+		defer ts.Close()
+		resp, err := http.Get(ts.URL + "/fragment/dashboard?period=" + period) //nolint:gosec,noctx // test server url
+		require.NoError(t, err)
+		b, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		body = string(b)
+		for _, m := range regexp.MustCompile(`<time datetime="[^"]+"[^>]*>[^<]*</time>( <small[^>]*>partial</small>)?</td>`).
+			FindAllStringSubmatch(body, -1) {
+			partial = append(partial, m[1] != "")
+		}
+		return partial, body
+	}
+	// the afternoon 90 days before is inside the period in any zone, summer time included, and
+	// after the midnight the oldest day bucket starts at
+	oldest := time.Date(2026, 9, 8, 15, 0, 0, 0, time.Local)
+	middle := time.Date(2026, 10, 20, 13, 0, 0, 0, time.Local)
+	recent := now.Add(-time.Hour)
+
+	t.Run("90d: the oldest day starts before the period and today is in progress", func(t *testing.T) {
+		partial, body := rows(t, "90d", oldest, middle, recent)
+		assert.Equal(t, []bool{true, false, true}, partial, "newest first")
+		assert.Equal(t, 2, strings.Count(body, `"itemStyle":{"opacity":0.4}`), "partial bars are faded in the chart")
+		assert.NotContains(t, body, "<td>0 B</td>", "a bucket without a byte count shows no bandwidth")
+		assert.Contains(t, body, "<td>&ndash;</td>")
+	})
+
+	t.Run("all: the oldest bar holds the oldest data, so only today is partial", func(t *testing.T) {
+		partial, body := rows(t, "all", oldest, middle, recent)
+		assert.Equal(t, []bool{true, false, false}, partial, "newest first")
+		assert.Equal(t, 1, strings.Count(body, `"itemStyle":{"opacity":0.4}`))
+	})
 }
