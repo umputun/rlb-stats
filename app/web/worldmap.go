@@ -66,12 +66,7 @@ func hasPosition(v any) bool {
 	if _, isNumber := list[0].(float64); isNumber {
 		return true
 	}
-	for _, item := range list {
-		if hasPosition(item) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(list, hasPosition)
 }
 
 // CountryMap is the downloads map of the Top Countries section

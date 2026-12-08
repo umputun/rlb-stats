@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -177,6 +178,19 @@ func (s *Server) staticAssets() fs.FS {
 	return embedded
 }
 
+// singleRange drops a Range header that asks for more than one range, so a static file is
+// served whole instead of as a multipart answer of up to 200 parts, which net/http allows
+// for a module on go 1.26 or later
+func singleRange(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.Header.Get("Range"), ",") { // net/http reads the first Range header only
+			r = r.Clone(r.Context())
+			r.Header.Del("Range")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (s *Server) routes() http.Handler {
 	s.parseTemplates()
 
@@ -196,10 +210,10 @@ func (s *Server) routes() http.Handler {
 		rUI.HandleFunc("GET /", s.dashboardPage)
 		rUI.HandleFunc("GET /fragment/dashboard", s.dashboardFragment)
 		staticSub := s.staticAssets()
-		rUI.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+		rUI.Handle("GET /favicon.ico", singleRange(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			http.ServeFileFS(w, r, staticSub, "favicon.ico")
-		})
-		rUI.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(staticSub)))
+		})))
+		rUI.Handle("GET /static/", singleRange(http.StripPrefix("/static/", http.FileServerFS(staticSub))))
 	})
 
 	// API routes group
@@ -231,8 +245,7 @@ func (s *Server) dashboardFragment(w http.ResponseWriter, r *http.Request) {
 func (s *Server) renderDashboard(w http.ResponseWriter, r *http.Request, tmpl string) {
 	data, err := s.buildDashboardData(r)
 	if err != nil {
-		var bre *badRequestError
-		if errors.As(err, &bre) {
+		if bre, ok := errors.AsType[*badRequestError](err); ok {
 			http.Error(w, bre.msg, http.StatusBadRequest)
 		} else {
 			log.Printf("[WARN] dashboard error, %s", err)
