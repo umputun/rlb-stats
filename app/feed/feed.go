@@ -23,6 +23,7 @@ import (
 
 const (
 	fetchTimeout    = time.Minute
+	maxRedirects    = 10 // as many as http.Client follows by default
 	refreshInterval = 30 * time.Minute
 )
 
@@ -39,7 +40,7 @@ type Episode struct {
 // Feed keeps the episodes of one or more feeds. Lookups never block on a fetch.
 type Feed struct {
 	URLs   []string
-	Client *http.Client // nil uses a client with a one-minute timeout
+	Client *http.Client // its Transport and Timeout are used; nil means the default transport and a one-minute timeout
 
 	mu       sync.RWMutex
 	byURL    map[string][]Episode // the last good read of each feed
@@ -142,24 +143,49 @@ func (f *Feed) Releases(from, to time.Time) []Episode {
 }
 
 func (f *Feed) fetch(ctx context.Context, feedURL string) ([]Episode, error) {
-	client := f.Client
-	if client == nil {
-		client = &http.Client{Timeout: fetchTimeout}
+	// requests go to the transport and redirects are followed here: http.Client would send the
+	// feed's URL, token included, as Referer to the next host, and quote a Location that does
+	// not parse in its error
+	rt, timeout := http.DefaultTransport, fetchTimeout
+	if f.Client != nil {
+		if f.Client.Transport != nil {
+			rt = f.Client.Transport
+		}
+		if f.Client.Timeout > 0 {
+			timeout = f.Client.Timeout
+		}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, http.NoBody)
-	if err != nil {
-		return nil, fmt.Errorf("make request: %w", withoutURL(err))
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	target := feedURL
+	for range maxRedirects + 1 {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, http.NoBody)
+		if err != nil {
+			return nil, fmt.Errorf("make request: %w", withoutURL(err))
+		}
+		req.Header.Set("User-Agent", "rlb-stats")
+		resp, err := rt.RoundTrip(req)
+		if err != nil {
+			return nil, fmt.Errorf("get: %w", withoutURL(err))
+		}
+		switch resp.StatusCode {
+		case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+			loc, lerr := resp.Location()
+			_ = resp.Body.Close()
+			if lerr != nil {
+				return nil, fmt.Errorf("status %s with a Location that does not parse", resp.Status)
+			}
+			target = loc.String()
+			continue
+		case http.StatusOK:
+		default:
+			_ = resp.Body.Close()
+			return nil, fmt.Errorf("status %s", resp.Status)
+		}
+		defer resp.Body.Close() //nolint:errcheck // read-only body
+		return parse(io.LimitReader(resp.Body, maxFeedSize))
 	}
-	req.Header.Set("User-Agent", "rlb-stats")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("get: %w", withoutURL(err))
-	}
-	defer resp.Body.Close() //nolint:errcheck // read-only body
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("status %s", resp.Status)
-	}
-	return parse(io.LimitReader(resp.Body, maxFeedSize))
+	return nil, fmt.Errorf("more than %d redirects", maxRedirects)
 }
 
 // withoutURL drops the URL a url.Error quotes, as a private feed's URL holds its token

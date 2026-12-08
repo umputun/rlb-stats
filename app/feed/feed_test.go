@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -279,4 +280,47 @@ func TestFeedErrorsHideToken(t *testing.T) {
 	assert.Contains(t, out, "can't read feed 4 of 4 ("+strings.TrimPrefix(srv.URL, "http://")+")", "named by its place and host")
 	assert.Contains(t, out, "can't read feed 1 of 4 (unparsable URL)")
 	assert.Equal(t, 4, strings.Count(out, "keeping its last read"), "every failure is logged")
+}
+
+func TestFeedRedirects(t *testing.T) {
+	var referers []string
+	var mu sync.Mutex
+	next := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		referers = append(referers, r.Referer())
+		mu.Unlock()
+		_, _ = fmt.Fprint(w, rss(item("Moved", "Sat, 05 Dec 2026 17:00:00 UTC", "https://cdn.example.com/moved.mp3")))
+	}))
+	defer next.Close()
+	hops := 0
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/private/secret4/feed.rss": // a token in the path, moved to another host
+			http.Redirect(w, r, next.URL+"/feed.rss", http.StatusMovedPermanently)
+		case "/bad/secret5/feed.rss":
+			w.Header().Set("Location", "http://[secret5") // does not parse
+			w.WriteHeader(http.StatusFound)
+		default: // every other path redirects to itself
+			hops++
+			http.Redirect(w, r, r.URL.Path, http.StatusFound)
+		}
+	}))
+	defer first.Close()
+
+	var logged bytes.Buffer
+	lgr.Setup(lgr.Out(&logged), lgr.Err(&logged))
+	defer lgr.Setup()
+	f := &Feed{URLs: []string{first.URL + "/private/secret4/feed.rss", first.URL + "/bad/secret5/feed.rss", first.URL + "/loop.rss"}}
+	f.Refresh(context.Background())
+
+	ep, ok := f.Episode("moved.mp3")
+	require.True(t, ok, "the redirect is followed")
+	assert.Equal(t, "Moved", ep.Title)
+	assert.Equal(t, []string{""}, referers, "the next host gets no Referer, which would carry the token")
+	out := logged.String()
+	assert.NotContains(t, out, "secret4")
+	assert.NotContains(t, out, "secret5", "a Location that does not parse is not quoted")
+	assert.Contains(t, out, "Location that does not parse")
+	assert.Contains(t, out, "more than 10 redirects")
+	assert.Equal(t, 11, hops, "the first request and ten redirects")
 }
