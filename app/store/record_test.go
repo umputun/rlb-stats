@@ -230,3 +230,56 @@ func TestBolt_CountedPlaces(t *testing.T) {
 		{Country: "US", City: `Coeur d"Alene <x>`},
 	}, got, "counted downloads with a city and a country in [from, to), oldest first")
 }
+
+func TestBolt_RecordsPage(t *testing.T) {
+	s, err := NewBolt(filepath.Join(t.TempDir(), "stats.bd"))
+	require.NoError(t, err)
+	defer s.Close()
+	t0 := time.Date(2026, 12, 5, 20, 0, 0, 0, time.UTC)
+	recs := []Record{
+		{End: t0.Add(-time.Second), Listener: "before"},
+		{End: t0, Listener: "a"},
+		{End: t0, Listener: "b"}, // the same nanosecond as a: the cursor keeps them apart
+		{End: t0, Listener: "c"},
+		{End: t0.Add(time.Minute), Listener: "d"},
+		{End: t0.Add(time.Hour), Listener: "at-to"},
+	}
+	require.NoError(t, s.SaveBatch(Batch{Records: recs}))
+	listeners := func(rs []Record) []string {
+		var res []string
+		for _, r := range rs {
+			res = append(res, r.Listener)
+		}
+		return res
+	}
+	ctx := context.Background()
+
+	page, next, err := s.RecordsPage(ctx, t0, t0.Add(time.Hour), nil, 2)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a", "b"}, listeners(page))
+	require.NotNil(t, next)
+	page, next, err = s.RecordsPage(ctx, t0, t0.Add(time.Hour), next, 2)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"c", "d"}, listeners(page), "the next page starts after the cursor, within one nanosecond too")
+	assert.Nil(t, next, "nothing more before to")
+
+	page, next, err = s.RecordsPage(ctx, t0, t0.Add(time.Hour), nil, 4)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a", "b", "c", "d"}, listeners(page))
+	assert.Nil(t, next, "a page that takes the last record has no cursor")
+
+	page, _, err = s.RecordsPage(ctx, t0.Add(time.Minute), t0.Add(2*time.Hour), recordKey(t0, 0), 10)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"d", "at-to"}, listeners(page), "a cursor before from starts at from")
+
+	_, _, err = s.RecordsPage(ctx, t0, t0.Add(time.Hour), nil, 0)
+	require.Error(t, err)
+
+	far := time.Date(2600, 1, 1, 0, 0, 0, 0, time.UTC) // past what a key holds, where it would wrap round to 2015
+	page, _, err = s.RecordsPage(ctx, t0, far, nil, 10)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a", "b", "c", "d", "at-to"}, listeners(page), "a later to reads to the end")
+	page, _, err = s.RecordsPage(ctx, far, far.Add(24*time.Hour), nil, 10)
+	require.NoError(t, err)
+	assert.Empty(t, page, "a from past what a key holds finds nothing")
+}
