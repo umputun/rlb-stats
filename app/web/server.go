@@ -46,6 +46,7 @@ type Server struct {
 	Records     RecordSource     // request records; nil leaves the listener figures out of the episode page
 	Releases    ReleaseSource    // podcast feed episodes; nil leaves titles and release lines out
 	Places      PlaceSource      // where counted downloads came from; nil leaves out Top Cities and the map's points
+	RecordPages RecordPager      // request records for GET /api/records; nil answers it with 404
 	RecordsKeep time.Duration    // how long request records are kept, 0 for ever; sessions older are gone
 	address     string           // set only in tests
 	now         func() time.Time // set only in tests; time.Now when nil
@@ -298,6 +299,7 @@ func (s *Server) routes() http.Handler {
 
 		rAPI.Mount("/api").Route(func(r *routegroup.Bundle) {
 			r.With(rest.Throttle(10)).HandleFunc("GET /candle", s.getCandle)
+			r.With(rest.Throttle(2)).HandleFunc("GET /records", s.getRecords)
 			r.With(rest.Throttle(100)).HandleFunc("POST /insert", s.insert)
 		})
 	})

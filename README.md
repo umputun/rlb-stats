@@ -113,6 +113,19 @@ Parameters: `?from=<RFC3339_date>&to=<RFC3339_date>&aggregate=<duration>`
 - `max_points` (optional, default `100`) unsigned integer, sets aggregate interval to return not more than specified amount of candles; ignored when `aggregate` is set
 - `aggregate` (optional, overwrites `max_points`) is the aggregation interval (must be positive, truncated to minute), format examples are `5m`, `600s`, `1h`
 
+### `GET /api/records`
+
+Nginx tail mode only. Lists the stored request records, one per request that passed the filters, oldest first, a page at a time. The endpoint needs no login, like the rest of the API, and each record carries the listener's keyed hash and the city's coordinates; put the API behind access control if those should not be public.
+
+Parameters: `?from=<RFC3339_date>&to=<RFC3339_date>&limit=<n>&next=<cursor>`
+
+- `from` (required) is the beginning of the interval, format is RFC3339
+- `to` (optional, default now) is the end of the interval, not included
+- `limit` (optional, default `1000`, at most `10000`) is the number of records in a page
+- `next` (optional) is the cursor of the next page, from the previous answer
+
+The answer is `{"records": [...], "next": "<cursor>"}`, with `next` left out on the last page. Each record has `time` (when nginx finished the request), `duration_ms` (request time, when logged), `file`, `host`, `status`, `bytes`, `range`, `listener` (keyed hash of the client IP and user agent; the IP is not stored), `app`, `kind`, `device`, `country`, `city`, `lat`, `lon`, `counted` (it completed a counted download), `stream` (a live stream listening session) and `window_age_ms` (how long after its listener's 24-hour counting window for the file opened the request ended).
+
 ### `POST /api/insert`
 
 Still supported for RLB. Expects:

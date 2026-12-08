@@ -149,7 +149,7 @@ func main() {
 		GeoCredit:  geoCredit,
 	}
 	if opts.NginxLog != "" {
-		webServer.Records, webServer.Places = storage, storage // request records are kept in nginx tail mode only
+		webServer.Records, webServer.Places, webServer.RecordPages = storage, storage, storage // request records are kept in nginx tail mode only
 	}
 	if urls := feed.CleanURLs(opts.FeedURL); len(urls) > 0 {
 		releases := &feed.Feed{URLs: urls}

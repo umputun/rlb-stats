@@ -134,6 +134,52 @@ func (s *Bolt) Records(ctx context.Context, from, to time.Time, fn func(Record) 
 	})
 }
 
+// RecordsPage returns up to limit records that ended in [from, to), oldest first, and the cursor
+// of the last one returned when more may follow, nil when none do. A non-nil after continues
+// from the record after that cursor. A record that cannot be read is skipped.
+func (s *Bolt) RecordsPage(ctx context.Context, from, to time.Time, after []byte, limit int) ([]Record, []byte, error) {
+	if limit <= 0 {
+		return nil, nil, fmt.Errorf("limit %d is not positive", limit)
+	}
+	// a key holds nanoseconds up to maxRecordTime, and a later time would wrap round to an
+	// earlier key
+	to = minTime(to, maxRecordTime)
+	if !from.Before(to) {
+		return nil, nil, nil
+	}
+	var res []Record
+	var last, next []byte // key of the last record returned, and the cursor when more follow
+	err := s.db.View(func(tx *bolt.Tx) error {
+		c := tx.Bucket(recordsBucket).Cursor()
+		start, end := recordKey(from, 0), recordKey(to, 0)
+		k, v := c.Seek(start)
+		if after != nil && bytes.Compare(after, start) >= 0 {
+			if k, v = c.Seek(after); k != nil && bytes.Equal(k, after) {
+				k, v = c.Next()
+			}
+		}
+		for ; k != nil && bytes.Compare(k, end) < 0; k, v = c.Next() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if len(res) == limit {
+				next = last
+				return nil
+			}
+			var r Record
+			if err := json.Unmarshal(v, &r); err != nil {
+				continue
+			}
+			res, last = append(res, r), bytes.Clone(k)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return res, next, nil
+}
+
 // streamMarker is how an encoded Record marks a stream session, and countedMarker one that
 // completed a counted download, so the queries below can skip the other records without
 // decoding them
@@ -379,4 +425,12 @@ func (s *Bolt) LastRecordEnd() (time.Time, bool, error) {
 		return nil
 	})
 	return end, ok, err
+}
+
+// minTime returns the earlier of a and b
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
 }
