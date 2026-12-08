@@ -232,6 +232,92 @@ func (s *Bolt) FileDownloads(ctx context.Context, name string, fn func(Record) e
 	})
 }
 
+// Place is where a counted download came from, as its request record holds it
+type Place struct {
+	Country string
+	City    string
+	LatLon  *[2]float64 // latitude and longitude, nil for a record stored without them
+}
+
+// countryField, cityField and latLonField open those fields in an encoded Record. Each starts
+// with a quote that a string value cannot hold unescaped, so its first match is the field.
+var (
+	countryField = []byte(`"c":`)
+	cityField    = []byte(`"ci":`)
+	latLonField  = []byte(`"ll":`)
+)
+
+// CountedPlaces calls fn with the place of each record that ended in [from, to), completed a
+// counted download and has a city, oldest first. It decodes only the three fields of the
+// place, which makes a pass over a year of records several times faster than decoding them.
+func (s *Bolt) CountedPlaces(ctx context.Context, from, to time.Time, fn func(Place) error) error {
+	return s.db.View(func(tx *bolt.Tx) error {
+		c := tx.Bucket(recordsBucket).Cursor()
+		end := recordKey(to, 0)
+		for k, v := c.Seek(recordKey(from, 0)); k != nil && string(k) < string(end); k, v = c.Next() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !bytes.Contains(v, countedMarker) {
+				continue
+			}
+			var p Place
+			if !decodeField(v, cityField, &p.City) || p.City == "" || !decodeField(v, countryField, &p.Country) {
+				continue
+			}
+			var ll [2]float64
+			if decodeField(v, latLonField, &ll) {
+				p.LatLon = &ll
+			}
+			if err := fn(p); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// decodeField decodes the value of the field that name opens in the encoded record v into
+// dst, a string or an array of numbers. It reports false when v has no such field or its
+// value does not decode.
+func decodeField(v, name []byte, dst any) bool {
+	_, after, ok := bytes.Cut(v, name)
+	if !ok {
+		return false
+	}
+	rest := after
+	n := jsonValueEnd(rest)
+	if n < 0 {
+		return false
+	}
+	raw := rest[:n]
+	if sp, ok := dst.(*string); ok && bytes.IndexByte(raw, '\\') < 0 {
+		*sp = string(raw[1 : len(raw)-1]) // nothing escaped: the bytes between the quotes
+		return true
+	}
+	return json.Unmarshal(raw, dst) == nil
+}
+
+// jsonValueEnd returns the length of the string or array of numbers v starts with, or -1
+func jsonValueEnd(v []byte) int {
+	switch {
+	case len(v) > 0 && v[0] == '"':
+		for i := 1; i < len(v); i++ {
+			switch v[i] {
+			case '\\':
+				i++ // the escaped character
+			case '"':
+				return i + 1
+			}
+		}
+	case len(v) > 0 && v[0] == '[':
+		if j := bytes.IndexByte(v, ']'); j > 0 {
+			return j + 1
+		}
+	}
+	return -1
+}
+
 // PruneRecords deletes the records that ended before cutoff and returns how many. Candles
 // are kept: the counts of that period stay, only recounting and crossed queries go.
 func (s *Bolt) PruneRecords(cutoff time.Time) (int, error) {

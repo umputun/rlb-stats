@@ -48,6 +48,21 @@ Open http://127.0.0.1:8080/ for the dashboard.
 
 **Country and city:** with `--geoip-db` pointing at a MaxMind DB file, rlb-stats looks up each request's client IP as it reads the log, and stores the country with the minute counts and the country and city in the request record, with the city's latitude and longitude from a city edition, rounded to two decimal places (about a kilometre). The country and city editions of [DB-IP Lite](https://db-ip.com/db/lite.php) (free, CC BY 4.0) and [MaxMind GeoLite2](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data) (free with an account) both work; rlb-stats does not download either, and shows the credit each licence asks for under Top Countries. rlb-stats maps the file into memory at start and reads it on every lookup, so never overwrite it in place: write a new download to another file in the same directory, rename it over the old one, as MaxMind's `geoipupdate` does, and restart rlb-stats to use it. A file that does not open stops the start. When `--nginx-cloudflare` is set, the database's country takes precedence and Cloudflare's fills in where the database has none. Turning the option on adds no country or city to requests already stored, and countries already recorded from Cloudflare stay; RLB inserts keep the country they arrive with.
 
+To get a city edition:
+
+- DB-IP Lite: download the month's file, unpack it to a new name, and rename it over the one rlb-stats reads. DB-IP publishes a new file each month.
+
+  ```sh
+  install -d -m 0755 /srv/geoip
+  curl -fL -o /srv/geoip/dbip-city-lite.mmdb.new.gz "https://download.db-ip.com/free/dbip-city-lite-$(date -u +%Y-%m).mmdb.gz"
+  gunzip -f /srv/geoip/dbip-city-lite.mmdb.new.gz
+  mv /srv/geoip/dbip-city-lite.mmdb.new /srv/geoip/dbip-city-lite.mmdb
+  ```
+
+- MaxMind GeoLite2: sign up for a free GeoLite account, create a licence key in the account portal, download the account's pre-filled `GeoIP.conf` from the portal, put the licence key in it, set `EditionIDs GeoLite2-City`, and run [`geoipupdate`](https://dev.maxmind.com/geoip/updating-databases/). It writes `GeoLite2-City.mmdb` to its database directory and replaces the file by renaming.
+
+Then point `--geoip-db` at the file and restart rlb-stats after each update.
+
 **Request records:** next to the minute counts, rlb-stats stores one record per request that passes the filters, counted or not: time, request time, file, host, status, bytes, range, app and device from the user agent, country, city and the city's coordinates, and whether it completed a download. The client is stored only as a keyed hash of its IP and user agent; the key is generated on first start and kept in the bolt file, and the IP itself is never stored. A record takes about 200 bytes of the database (a synthetic 42-day log of 104,000 requests added 19 MB). Records older than `--records-keep` (400 days by default, at least two days) are deleted at start and daily; the minute counts are kept. While nginx is tailed, the records of the two days before the newest one are kept even when they are older than that, since a restart rebuilds the last day's counting from them. The app names come from the [OPAWG user-agents list](https://github.com/opawg/user-agents-v2) (MIT licence), copied into `app/useragent/data`.
 
 ### Dashboard
@@ -61,7 +76,8 @@ Server-side rendered using htmx 4, Pico CSS 2 and ECharts 6. Loads JS/CSS from `
 - Top files with download count. Each file, like each episode in the chart above, links to its episode page
 - Episode page (`/episode?file=rt_podcast931.mp3`): one file name under every path and host it was downloaded from, with its downloads by day and their running total. In nginx tail mode it adds what the request records say: unique and returning listeners, apps, devices, countries and cities. A listener is a client IP with a user agent, so returning listeners read low: someone on a new network or in a new app counts as new. Downloads from before the request records, or older than `--records-keep`, count in the totals but not in the listener figures, and the page says how many downloads the figures cover. With `--feed-url`, the page carries the episode's title and release time from the feed, and its chart marks the release day
 - Every view counts all nodes (nginx vhosts, or RLB destinations) together. When the data has more than one node, a selector narrows the summary, histogram and peak hours to one node, and a per-node table with downloads and bandwidth appears at the bottom; with a single node neither is shown
-- Top countries (nginx tail mode, with `--geoip-db` or behind Cloudflare with `--nginx-cloudflare`), with a world map shading every country of the period by downloads in bands of 1-9, 10-99 and so on. The map is [Natural Earth](https://www.naturalearthdata.com)'s 1:110m countries (public domain), served from `app/web/static/world.json`; countries it has no shape of their own for, such as Singapore, are named under it
+- Top countries (nginx tail mode, with `--geoip-db` or behind Cloudflare with `--nginx-cloudflare`), with a world map shading every country of the period by downloads in bands of 1-9, 10-99 and so on. The map is [Natural Earth](https://www.naturalearthdata.com)'s 1:110m countries (public domain), served from `app/web/static/world.json`. With a city edition of the GeoIP database, the map also has a point for each of the period's 300 busiest cities, sized by downloads. Countries the map has no shape of their own for, such as Singapore, are named under it, unless one of their cities has a point
+- Top cities (nginx tail mode, with a city edition of the GeoIP database): downloads per city, read from the request records of the period, with how many of the period's downloads have a city. The figures are reused for a minute, or for ten minutes with a period longer than a day, when the section says when they were read
 - Top apps (nginx tail mode): downloads per podcast app, browser, library or bot, named from the User-Agent header by the OPAWG list, with each one's share; downloads whose agent the list does not know are shown as Unrecognised. Apps are counted with the minute counts from this version on, so a period reaching further back says how many of its downloads have an app
 - Peak hours heatmap (24h x 7 days)
 

@@ -76,23 +76,25 @@ type CountryMap struct {
 }
 
 // echartsMapOption is the ECharts option for the downloads map: countries shaded by
-// downloads in decade bands
+// downloads in decade bands on a geo component, with a point for each city on it
 type echartsMapOption struct {
-	Tooltip   echartsMapTooltip   `json:"tooltip"`
-	VisualMap echartsPiecewiseMap `json:"visualMap"`
-	Series    []echartsMapSeries  `json:"series"`
+	Tooltip   echartsMapTooltip    `json:"tooltip"`
+	VisualMap *echartsPiecewiseMap `json:"visualMap,omitempty"`
+	Geo       echartsGeo           `json:"geo"`
+	Series    []any                `json:"series"`
 }
 
 type echartsMapTooltip struct {
-	Trigger   string `json:"trigger"`
+	Trigger   string `json:"trigger,omitempty"`
 	Formatter string `json:"formatter"`
 }
 
 type echartsPiecewiseMap struct {
-	Type   string         `json:"type"`
-	Pieces []echartsPiece `json:"pieces"`
-	Left   string         `json:"left"`
-	Bottom string         `json:"bottom"`
+	Type        string         `json:"type"`
+	SeriesIndex int            `json:"seriesIndex"` // the countries; the points keep their own colour
+	Pieces      []echartsPiece `json:"pieces"`
+	Left        string         `json:"left"`
+	Bottom      string         `json:"bottom"`
 }
 
 type echartsPiece struct {
@@ -101,11 +103,16 @@ type echartsPiece struct {
 	Label string `json:"label"`
 }
 
-type echartsMapSeries struct {
-	Type    string            `json:"type"`
+type echartsGeo struct {
 	Map     string            `json:"map"`
 	NameMap map[string]string `json:"nameMap"` // country code to name, so tooltips and data use names
-	Data    []echartsMapItem  `json:"data"`
+}
+
+type echartsMapSeries struct {
+	Type     string            `json:"type"`
+	GeoIndex int               `json:"geoIndex"` // shades the regions of the geo component
+	Tooltip  echartsMapTooltip `json:"tooltip"`
+	Data     []echartsMapItem  `json:"data"`
 }
 
 type echartsMapItem struct {
@@ -113,11 +120,32 @@ type echartsMapItem struct {
 	Value int    `json:"value"`
 }
 
-// buildCountryMap shades each country on the map, one with a code in codes, by its downloads. The bands are decades,
-// 1-9, 10-99 and so on up to the busiest country, since downloads per country span several
-// orders of magnitude and a linear scale would leave all but the top few the same colour.
-func buildCountryMap(countries []CountryStats, codes map[string]bool) CountryMap {
+type echartsCitySeries struct {
+	Type             string            `json:"type"`
+	CoordinateSystem string            `json:"coordinateSystem"`
+	Tooltip          echartsMapTooltip `json:"tooltip"`
+	Data             []echartsCityItem `json:"data"`
+}
+
+type echartsCityItem struct {
+	Name       string     `json:"name"`
+	Value      [3]float64 `json:"value"` // longitude, latitude, downloads
+	SymbolSize float64    `json:"symbolSize"`
+}
+
+// buildCountryMap shades each country on the map, one with a code in codes, by its downloads,
+// and draws a point for each of the cities. The bands are decades, 1-9, 10-99 and so on up to
+// the busiest country, since downloads per country span several orders of magnitude and a
+// linear scale would leave all but the top few the same colour. A country the map has no
+// shape for is listed as not on the map unless one of its cities has a point.
+func buildCountryMap(countries []CountryStats, codes map[string]bool, cities []cityPoint) CountryMap {
 	var res CountryMap
+	pointed := map[string]bool{} // countries with a point, when the map is drawn
+	if len(codes) > 0 {
+		for _, c := range cities {
+			pointed[c.Country] = true
+		}
+	}
 	maxCount := 0
 	data := []echartsMapItem{}
 	for _, c := range countries {
@@ -125,7 +153,7 @@ func buildCountryMap(countries []CountryStats, codes map[string]bool) CountryMap
 			continue
 		}
 		if !codes[c.Code] {
-			if c.Name != c.Code { // a code with no name is not a country to point out
+			if c.Name != c.Code && !pointed[c.Code] { // a code with no name is not a country to point out
 				res.Unmapped = append(res.Unmapped, c.Name)
 			}
 			continue
@@ -134,7 +162,7 @@ func buildCountryMap(countries []CountryStats, codes map[string]bool) CountryMap
 		maxCount = max(maxCount, c.Count)
 	}
 	slices.Sort(res.Unmapped)
-	if len(data) == 0 {
+	if (len(data) == 0 && len(cities) == 0) || len(codes) == 0 {
 		return res
 	}
 	// a country without an item shows NaN in the tooltip, so each one on the map without
@@ -149,18 +177,31 @@ func buildCountryMap(countries []CountryStats, codes map[string]bool) CountryMap
 		}
 	}
 	slices.SortFunc(data, func(a, b echartsMapItem) int { return strings.Compare(a.Name, b.Name) })
-	var pieces []echartsPiece
-	for lo := 1; lo <= maxCount; lo *= 10 {
-		pieces = append(pieces, echartsPiece{Min: lo, Max: lo*10 - 1, Label: groupDigits(lo) + "–" + groupDigits(lo*10-1)})
-	}
 	nameMap := make(map[string]string, len(codes))
 	for code := range codes {
 		nameMap[code] = countryName(code)
 	}
 	opt := echartsMapOption{
-		Tooltip:   echartsMapTooltip{Trigger: "item", Formatter: "{b}: {c}"},
-		VisualMap: echartsPiecewiseMap{Type: "piecewise", Pieces: pieces, Left: "left", Bottom: "bottom"},
-		Series:    []echartsMapSeries{{Type: "map", Map: "world", NameMap: nameMap, Data: data}},
+		Tooltip: echartsMapTooltip{Trigger: "item", Formatter: "{b}: {c}"},
+		Geo:     echartsGeo{Map: "world", NameMap: nameMap},
+		Series:  []any{echartsMapSeries{Type: "map", Tooltip: echartsMapTooltip{Formatter: "{b}: {c}"}, Data: data}},
+	}
+	if maxCount > 0 {
+		var pieces []echartsPiece
+		for lo := 1; lo <= maxCount; lo *= 10 {
+			pieces = append(pieces, echartsPiece{Min: lo, Max: lo*10 - 1, Label: groupDigits(lo) + "–" + groupDigits(lo*10-1)})
+		}
+		opt.VisualMap = &echartsPiecewiseMap{Type: "piecewise", Pieces: pieces, Left: "left", Bottom: "bottom"}
+	}
+	if len(cities) > 0 {
+		items := make([]echartsCityItem, len(cities))
+		for i, c := range cities {
+			// the name carries the count, as a tooltip template has no placeholder for one value of three
+			items[i] = echartsCityItem{Name: c.Name + ": " + strconv.Itoa(c.Count), Value: [3]float64{c.LatLon[1], c.LatLon[0], float64(c.Count)},
+				SymbolSize: pointSize(c.Count, cities[0].Count)}
+		}
+		opt.Series = append(opt.Series, echartsCitySeries{Type: "scatter", CoordinateSystem: "geo",
+			Tooltip: echartsMapTooltip{Formatter: "{b}"}, Data: items})
 	}
 	b, err := json.Marshal(opt)
 	if err != nil {

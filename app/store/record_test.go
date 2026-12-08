@@ -199,3 +199,34 @@ func TestBolt_FileDownloads(t *testing.T) {
 	assert.Equal(t, []string{"h"}, files("a&b.mp3"), "a name the encoding escapes")
 	assert.Empty(t, files("missing.mp3"))
 }
+
+func TestBolt_CountedPlaces(t *testing.T) {
+	s, err := NewBolt(filepath.Join(t.TempDir(), "stats.bd"))
+	require.NoError(t, err)
+	defer s.Close()
+	t0 := time.Date(2026, 12, 5, 20, 0, 0, 0, time.UTC)
+	ll := &[2]float64{52.52, -13.4}
+	recs := []Record{
+		{End: t0.Add(-time.Second), Listener: "a", File: "/e.mp3", Counted: true, Country: "DE", City: "Before"}, // before from
+		{End: t0, Listener: "b", File: "/e.mp3", Counted: true, Country: "DE", City: "Berlin", LatLon: ll},
+		{End: t0.Add(time.Minute), Listener: "c", File: "/e.mp3", Country: "DE", City: "Uncounted"},
+		{End: t0.Add(2 * time.Minute), Listener: "d", File: "/e.mp3", Counted: true, Country: "DE"}, // no city
+		{End: t0.Add(3 * time.Minute), Listener: "e", File: `/"ci":"Fake","c":"ZZ".mp3`, Counted: true, Country: "NL", City: "Amsterdam"},
+		{End: t0.Add(4 * time.Minute), Listener: "f", File: `/"n":true.mp3`, Country: "NL", City: "NotCounted"}, // marker in a path
+		{End: t0.Add(5 * time.Minute), Listener: "g", File: "/e.mp3", Counted: true, Country: "US", City: `Coeur d"Alene <x>`},
+		{End: t0.Add(6 * time.Minute), Listener: "h", File: "/e.mp3", Counted: true, City: "Nowhere"},        // no country
+		{End: t0.Add(time.Hour), Listener: "i", File: "/e.mp3", Counted: true, Country: "DE", City: "After"}, // at the end bound
+	}
+	require.NoError(t, s.SaveBatch(Batch{Records: recs}))
+
+	var got []Place
+	require.NoError(t, s.CountedPlaces(context.Background(), t0, t0.Add(time.Hour), func(p Place) error {
+		got = append(got, p)
+		return nil
+	}))
+	assert.Equal(t, []Place{
+		{Country: "DE", City: "Berlin", LatLon: ll},
+		{Country: "NL", City: "Amsterdam"},
+		{Country: "US", City: `Coeur d"Alene <x>`},
+	}, got, "counted downloads with a city and a country in [from, to), oldest first")
+}

@@ -1,0 +1,28 @@
+{{define "cities"}}
+{{with .Cities}}{{if .Rows}}
+<section>
+    <h2>Top Cities</h2>
+    <p><small>{{if .ReadAt}}Read at {{.ReadAt}}: {{end}}{{.Located}} of the period's {{.Total}} downloads{{if .ReadAt}} by then{{end}} have a city in their request record, and the table counts those.</small></p>
+    <table>
+        <thead>
+            <tr>
+                <th>#</th>
+                <th>City</th>
+                <th>Downloads</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+            {{range $i, $c := .Rows}}
+            <tr>
+                <td>{{inc $i}}</td>
+                <td>{{$c.Name}}</td>
+                <td>{{$c.Count}}</td>
+                <td><div class="bar-fill" style="width:{{$c.Percent}}%"></div></td>
+            </tr>
+            {{end}}
+        </tbody>
+    </table>
+</section>
+{{end}}{{end}}
+{{end}}

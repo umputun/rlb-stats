@@ -45,12 +45,14 @@ type Server struct {
 	Sessions    SessionSource    // live stream sessions; nil leaves out the Live Stream section
 	Records     RecordSource     // request records; nil leaves the listener figures out of the episode page
 	Releases    ReleaseSource    // podcast feed episodes; nil leaves titles and release lines out
+	Places      PlaceSource      // where counted downloads came from; nil leaves out Top Cities and the map's points
 	RecordsKeep time.Duration    // how long request records are kept, 0 for ever; sessions older are gone
 	address     string           // set only in tests
 	now         func() time.Time // set only in tests; time.Now when nil
 	templates   *template.Template
 
-	listeners  listenerCache // listener figures of the episode pages
+	listeners  sharedCache[*ListenerData] // listener figures of the episode pages
+	cities     sharedCache[*CityData]     // Top Cities of each period
 	mapOnce    sync.Once
 	mapCodeSet map[string]bool // see mapCodes
 }
@@ -474,12 +476,24 @@ func (s *Server) buildDashboardData(r *http.Request) (*DashboardData, error) {
 	if len(nodeNames) > 1 {
 		data.Nodes = computeNodeStats(chartCandles)
 	}
-	// files, countries and apps are stored for the aggregate only, so a per-node view leaves them out
+	// files, countries, cities and apps are stored for the aggregate only, so a per-node view leaves them out
 	if node == "" {
 		data.Files = computeTopFiles(chartCandles, 20)
 		countries := computeTopCountries(chartCandles, 0)
 		data.Countries = countries[:min(20, len(countries))]
-		data.CountryMap = buildCountryMap(countries, s.mapCodes())
+		var points []cityPoint
+		if s.Places != nil {
+			total, _ := computeSummary(chartCandles, store.AllNode)
+			// the total counts whole minutes from chartFrom's next one, so the records start there too
+			citiesFrom := chartFrom.Truncate(time.Minute)
+			if citiesFrom.Before(chartFrom) {
+				citiesFrom = citiesFrom.Add(time.Minute)
+			}
+			if data.Cities = s.topCities(ctx, period, dur, citiesFrom, now, total); data.Cities != nil {
+				points = data.Cities.points
+			}
+		}
+		data.CountryMap = buildCountryMap(countries, s.mapCodes(), points)
 		data.Apps = computeTopApps(chartCandles, 20)
 		data.GeoCredit = s.GeoCredit
 	}
