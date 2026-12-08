@@ -40,7 +40,7 @@ type EpisodeStat struct {
 	Name     string
 	File     string // file name, which names the episode page
 	First    string // first download as RFC 3339 in UTC, for the <time> element
-	FirstLbl string // first download in the server's time zone
+	FirstLbl string // first download in the dashboard's zone (--time-zone)
 	At24     int    // downloads in the first 24 hours; -1 when the episode is younger than that
 	At48     int
 	At7d     int
@@ -202,7 +202,7 @@ type echartsLine struct {
 }
 
 // buildVelocityData renders curves for the chart over the first hours and as table rows
-func buildVelocityData(curves []episodeCurve, horizon string) VelocityData {
+func buildVelocityData(curves []episodeCurve, horizon string, loc *time.Location) VelocityData {
 	hours := validHorizons[horizon]
 	interval := 6
 	if hours > 48 {
@@ -229,7 +229,7 @@ func buildVelocityData(curves []episodeCurve, horizon string) VelocityData {
 			Name:     episodeName(ec.name),
 			File:     path.Base(ec.name),
 			First:    ec.first.UTC().Format(time.RFC3339),
-			FirstLbl: ec.first.In(time.Local).Format("2006-01-02 15:04"),
+			FirstLbl: ec.first.In(loc).Format("2006-01-02 15:04"),
 			At24:     ec.countAt(24),
 			At48:     ec.countAt(48),
 			At7d:     ec.countAt(velocityHours),

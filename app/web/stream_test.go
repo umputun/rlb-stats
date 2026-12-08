@@ -48,7 +48,7 @@ func TestComputeStream(t *testing.T) {
 		{End: sat.Add(time.Hour), Listener: "d", Stream: true}, // no request time: left out
 		rec("e", sat.Add(-200*24*time.Hour), 30),               // older than the lookback
 	}
-	data, err := computeStream(context.Background(), src, sat.Add(3*time.Hour), 0)
+	data, err := computeStream(context.Background(), src, sat.Add(3*time.Hour), 0, time.UTC)
 	require.NoError(t, err)
 
 	assert.Equal(t, 1, data.Untimed)
@@ -82,7 +82,7 @@ func TestComputeStream(t *testing.T) {
 }
 
 func TestComputeStreamEmpty(t *testing.T) {
-	data, err := computeStream(context.Background(), sessionList{}, time.Now(), 0)
+	data, err := computeStream(context.Background(), sessionList{}, time.Now(), 0, time.UTC)
 	require.NoError(t, err)
 	assert.Empty(t, data.Broadcasts)
 	assert.Empty(t, data.ChartJSON)
@@ -132,7 +132,7 @@ func TestComputeStreamEdges(t *testing.T) {
 
 	t.Run("a reconnect within a minute is one listener in that minute", func(t *testing.T) {
 		src := sessionList{at("a", show, 5*time.Minute+10*time.Second), at("a", show.Add(5*time.Minute+12*time.Second), 10*time.Minute)}
-		data, err := computeStream(context.Background(), src, now, 0)
+		data, err := computeStream(context.Background(), src, now, 0, time.UTC)
 		require.NoError(t, err)
 		points, _ := chart(t, data.ChartJSON)
 		for _, p := range points {
@@ -142,13 +142,13 @@ func TestComputeStreamEdges(t *testing.T) {
 	})
 
 	t.Run("zero-length sessions are not listening", func(t *testing.T) {
-		data, err := computeStream(context.Background(), sessionList{at("a", show, 0)}, now, 0)
+		data, err := computeStream(context.Background(), sessionList{at("a", show, 0)}, now, 0, time.UTC)
 		require.NoError(t, err)
 		assert.Empty(t, data.Broadcasts)
 	})
 
 	t.Run("a broadcast within one minute shows its point", func(t *testing.T) {
-		data, err := computeStream(context.Background(), sessionList{at("a", show, 20*time.Second)}, now, 0)
+		data, err := computeStream(context.Background(), sessionList{at("a", show, 20*time.Second)}, now, 0, time.UTC)
 		require.NoError(t, err)
 		points, showSymbol := chart(t, data.ChartJSON)
 		require.Len(t, points, 1)
@@ -162,7 +162,7 @@ func TestComputeStreamEdges(t *testing.T) {
 			at("c", from.Add(-time.Hour), 2*time.Hour),    // ended after from, started before it
 			at("d", show, time.Hour),                      // the latest broadcast
 		}
-		data, err := computeStream(context.Background(), src, now, 0)
+		data, err := computeStream(context.Background(), src, now, 0, time.UTC)
 		require.NoError(t, err)
 		require.Len(t, data.Broadcasts, 1, "the cut broadcast is dropped instead of shown with a later start")
 		assert.Equal(t, show.Format(time.RFC3339), data.Broadcasts[0].Start)
@@ -170,7 +170,7 @@ func TestComputeStreamEdges(t *testing.T) {
 
 	t.Run("one listener on two overlapping connections is one at the peak", func(t *testing.T) {
 		src := sessionList{at("a", show, 10*time.Minute), at("a", show.Add(9*time.Minute), 20*time.Minute)}
-		data, err := computeStream(context.Background(), src, now, 0)
+		data, err := computeStream(context.Background(), src, now, 0, time.UTC)
 		require.NoError(t, err)
 		assert.Equal(t, 1, data.Broadcasts[0].Peak)
 		assert.Equal(t, 1, data.Broadcasts[0].Listeners)
@@ -183,12 +183,12 @@ func TestComputeStreamEdges(t *testing.T) {
 			at("c", cut.Add(-time.Hour), 2*time.Hour), // its companion that ended before the cutoff was pruned
 			at("d", show, time.Hour),
 		}
-		data, err := computeStream(context.Background(), src, now, keep)
+		data, err := computeStream(context.Background(), src, now, keep, time.UTC)
 		require.NoError(t, err)
 		require.Len(t, data.Broadcasts, 1)
 		assert.Equal(t, show.Format(time.RFC3339), data.Broadcasts[0].Start)
 
-		data, err = computeStream(context.Background(), src, now, 0)
+		data, err = computeStream(context.Background(), src, now, 0, time.UTC)
 		require.NoError(t, err)
 		assert.Len(t, data.Broadcasts, 2, "kept for ever, the same broadcast is far from the lookback edge")
 	})

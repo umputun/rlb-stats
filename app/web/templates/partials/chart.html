@@ -20,7 +20,7 @@
                 <tbody>
                     {{range .ChartRows}}
                     <tr>
-                        <td><time datetime="{{.Start}}"{{if not .DateOnly}} data-local{{end}}>{{.Label}}</time>{{if .Partial}} <small title="counts only part of this period: it starts before the selected period or is still in progress">partial</small>{{end}}</td>
+                        <td><time datetime="{{.Start}}">{{.Label}}</time>{{if .Partial}} <small title="counts only part of this period: it starts before the selected period or is still in progress">partial</small>{{end}}</td>
                         <td>{{.Count}}</td>
                         <td>{{if .HumanBytes}}{{.HumanBytes}}{{else}}&ndash;{{end}}</td>
                     </tr>

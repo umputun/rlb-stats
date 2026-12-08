@@ -662,7 +662,8 @@ func TestServerDashboardPartialBars(t *testing.T) {
 			// RLB candles carry no byte count
 			require.NoError(t, engine.Save(store.Candle{StartMinute: at, Nodes: map[string]store.Info{store.AllNode: {Volume: 1}}}))
 		}
-		ts := httptest.NewServer((&Server{Engine: engine, Aggregator: &store.Aggregator{}, now: func() time.Time { return now }}).routes())
+		ts := httptest.NewServer((&Server{Engine: engine, Aggregator: &store.Aggregator{}, Location: time.Local,
+			now: func() time.Time { return now }}).routes())
 		defer ts.Close()
 		resp, err := http.Get(ts.URL + "/fragment/dashboard?period=" + period) //nolint:gosec,noctx // test server url
 		require.NoError(t, err)

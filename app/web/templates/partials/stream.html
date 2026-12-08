@@ -20,8 +20,8 @@
         <tbody>
             {{range .Broadcasts}}
             <tr>
-                <td><time datetime="{{.Start}}" data-local>{{.StartLbl}}</time></td>
-                <td><time datetime="{{.End}}" data-local>{{.EndLbl}}</time></td>
+                <td><time datetime="{{.Start}}">{{.StartLbl}}</time></td>
+                <td><time datetime="{{.End}}">{{.EndLbl}}</time></td>
                 <td>{{.Peak}}</td>
                 <td>{{.Listeners}}</td>
                 <td>{{.AvgMinutes}} min</td>

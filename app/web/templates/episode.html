@@ -7,6 +7,7 @@
     <main class="container">
         <p><a href="/">&larr; RLB Stats</a></p>
         {{if .Title}}<hgroup><h1>{{.Title}}</h1><p>{{.Name}}</p></hgroup>{{else}}<h1>{{.Name}}</h1>{{end}}
+        <p><small>Days and times are in {{.TimeZone}}.</small></p>
         <section class="summary-grid">
             <article><h3>{{.Downloads}}</h3><small>downloads</small></article>
             {{if .Released}}<article><h3><time datetime="{{.Released}}">{{.ReleasedLbl}}</time></h3><small>released</small></article>{{end}}

@@ -48,19 +48,20 @@ type EpisodeData struct {
 	Name        string
 	Title       string // the feed item's title, empty without one
 	Released    string // the feed item's release time as RFC 3339 in UTC, empty without one
-	ReleasedLbl string // the release time in the server's time zone, with the year
+	ReleasedLbl string // the release time in the dashboard's zone (--time-zone), with the year
 	First       string // first download as RFC 3339 in UTC, for the <time> element
-	FirstLbl    string // first download in the server's time zone, with the year
+	FirstLbl    string // first download in the dashboard's zone (--time-zone), with the year
 	Downloads   int    // every download in the minute counts
 	ChartJSON   template.JS
 	Listeners   *ListenerData // nil without request records
 	GeoCredit   geo.Credit    // attribution for the database that located the listeners, if any
+	TimeZone    string        // name of the zone the page's days and times are in
 }
 
 // ListenerData is what the request records say about an episode's downloads
 type ListenerData struct {
 	Total     int    // the episode's downloads in the minute counts when the records were read
-	ReadAt    string // when the records were read, in the server's time zone
+	ReadAt    string // when the records were read, in the dashboard's zone
 	Downloads int    // counted downloads that have a request record
 	Unique    int    // distinct listeners among them
 	Returning int    // of those, listeners who downloaded another episode before this one
@@ -134,8 +135,8 @@ func computeEpisode(candles []store.Candle, name string, rel feed.Episode, ok bo
 }
 
 // echartsEpisodeOption is the ECharts option of the episode chart: downloads per day as bars
-// and their running total as a line on a second axis, by calendar day of the server, named
-// on the axis so a viewer in another zone sees the same days
+// and their running total as a line on a second axis, by calendar day of the dashboard's zone,
+// named on the axis
 type echartsEpisodeOption struct {
 	Tooltip echartsTooltip `json:"tooltip"`
 	Legend  struct {
@@ -329,12 +330,13 @@ func (s *Server) episodePage(w http.ResponseWriter, r *http.Request) {
 	if s.Releases != nil {
 		rel, inFeed = s.Releases.Episode(name)
 	}
-	data, err := computeEpisode(candles, name, rel, inFeed, time.Local)
+	data, err := computeEpisode(candles, name, rel, inFeed, s.zone())
 	if errors.Is(err, errNoEpisode) {
 		http.Error(w, "no downloads of this file", http.StatusNotFound)
 		return
 	}
 	data.GeoCredit = s.GeoCredit
+	data.TimeZone = s.zone().String()
 	if s.Records != nil {
 		total := data.Downloads
 		listeners, lerr := s.listeners.get(name, now, episodeCacheTTL, func() (*ListenerData, error) {
@@ -343,7 +345,7 @@ func (s *Server) episodePage(w http.ResponseWriter, r *http.Request) {
 			l, err := computeListeners(lctx, s.Records, name)
 			if l != nil {
 				// the figures are kept for a while, so they are compared with the total they were read with
-				l.Total, l.ReadAt = total, now.In(time.Local).Format("15:04")
+				l.Total, l.ReadAt = total, now.In(s.zone()).Format("15:04")
 			}
 			return l, err
 		})

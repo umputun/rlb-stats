@@ -205,7 +205,7 @@ func TestServerDashboardCities(t *testing.T) {
 
 	clock = now
 	body = get("/fragment/dashboard?period=30d")
-	readAt := now.In(time.Local).Format("15:04")
+	readAt := now.UTC().Format("15:04") // the dashboard's zone, UTC without one set
 	assert.Contains(t, body, "<small>Read at "+readAt+": 4 of the period's 4 downloads by then have a city",
 		"a longer period, reused for longer, says when it was read")
 

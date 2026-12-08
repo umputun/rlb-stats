@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"html/template"
@@ -33,7 +34,7 @@ type StreamData struct {
 // or more between them
 type BroadcastStat struct {
 	Start      string // first connection, RFC 3339 in UTC for the <time> element
-	StartLbl   string // first connection in the server's time zone; the page rewrites it in the viewer's
+	StartLbl   string // first connection in the dashboard's zone (--time-zone)
 	End        string // last disconnection, RFC 3339 in UTC
 	EndLbl     string
 	Peak       int // most distinct listeners connected at once
@@ -52,7 +53,7 @@ type session struct {
 // ends, so a broadcast on air shows only those who have left. keep is how long records are
 // kept, 0 for ever; a shorter one than streamLookback moves the edge where a broadcast can
 // be cut.
-func computeStream(ctx context.Context, src SessionSource, now time.Time, keep time.Duration) (StreamData, error) {
+func computeStream(ctx context.Context, src SessionSource, now time.Time, keep time.Duration, loc *time.Location) (StreamData, error) {
 	var sessions []session
 	untimed := 0
 	from := now.Add(-streamLookback)
@@ -87,10 +88,10 @@ func computeStream(ctx context.Context, src SessionSource, now time.Time, keep t
 	}
 	data := StreamData{Untimed: untimed}
 	for _, group := range slices.Backward(groups) {
-		data.Broadcasts = append(data.Broadcasts, broadcastStat(group))
+		data.Broadcasts = append(data.Broadcasts, broadcastStat(group, loc))
 	}
 	if len(groups) > 0 {
-		data.ChartJSON = buildStreamChart(groups[len(groups)-1])
+		data.ChartJSON = buildStreamChart(groups[len(groups)-1], loc)
 	}
 	return data, nil
 }
@@ -115,7 +116,7 @@ func groupBroadcasts(sessions []session) [][]session {
 }
 
 // broadcastStat summarises one broadcast's sessions, sorted by start
-func broadcastStat(group []session) BroadcastStat {
+func broadcastStat(group []session, loc *time.Location) BroadcastStat {
 	start, end := group[0].start, group[0].end
 	listeners := map[string]struct{}{}
 	var total time.Duration
@@ -126,11 +127,19 @@ func broadcastStat(group []session) BroadcastStat {
 		listeners[s.listener] = struct{}{}
 		total += s.end.Sub(s.start)
 	}
+	localStart, localEnd := start.In(loc), end.In(loc)
+	startLbl, endLbl := localStart.Format("2006-01-02 15:04"), localEnd.Format("2006-01-02 15:04")
+	_, startOffset := localStart.Zone()
+	if _, endOffset := localEnd.Zone(); startOffset != endOffset {
+		// across a clock change, which can repeat a wall time, the labels say which side they are on
+		startLbl += " " + localStart.Format("MST")
+		endLbl += " " + localEnd.Format("MST")
+	}
 	return BroadcastStat{
 		Start:      start.UTC().Format(time.RFC3339),
-		StartLbl:   start.In(time.Local).Format("2006-01-02 15:04"),
+		StartLbl:   startLbl,
 		End:        end.UTC().Format(time.RFC3339),
-		EndLbl:     end.In(time.Local).Format("2006-01-02 15:04"),
+		EndLbl:     endLbl,
 		Peak:       peakListeners(group),
 		Listeners:  len(listeners),
 		AvgMinutes: int((total / time.Duration(len(group))).Round(time.Minute) / time.Minute),
@@ -175,6 +184,7 @@ func peakListeners(group []session) int {
 // echartsStreamOption is the ECharts option for the listeners chart: a time axis and one
 // stepped line
 type echartsStreamOption struct {
+	UseUTC  bool                  `json:"useUTC"` // the times are wall times of the dashboard's zone, see wallMillis
 	XAxis   echartsAxis           `json:"xAxis"`
 	YAxis   echartsAxis           `json:"yAxis"`
 	Series  []echartsStreamSeries `json:"series"`
@@ -191,7 +201,7 @@ type echartsStreamSeries struct {
 
 // buildStreamChart counts, for each minute from the broadcast's first connection to its last
 // disconnection, the distinct listeners connected at some point in that minute
-func buildStreamChart(group []session) template.JS {
+func buildStreamChart(group []session, loc *time.Location) template.JS {
 	first := group[0].start.Truncate(time.Minute)
 	last := group[0].end
 	for _, s := range group {
@@ -226,13 +236,22 @@ func buildStreamChart(group []session) template.JS {
 		diff[cur.from]++
 		diff[cur.to+1]--
 	}
-	data := make([][]int64, 0, minutes)
+	// the chart draws wall times, so the minutes of an hour a clock goes back share the
+	// points of their wall times, with the most listeners of the two
+	byX := map[int64]int64{}
 	open := 0
 	for m := range minutes {
 		open += diff[m]
-		data = append(data, []int64{first.Add(time.Duration(m) * time.Minute).UnixMilli(), int64(open)})
+		x := wallMillis(first.Add(time.Duration(m)*time.Minute), loc)
+		byX[x] = max(byX[x], int64(open))
 	}
+	data := make([][]int64, 0, len(byX))
+	for x, n := range byX {
+		data = append(data, []int64{x, n})
+	}
+	slices.SortFunc(data, func(a, b []int64) int { return cmp.Compare(a[0], b[0]) })
 	opt := echartsStreamOption{
+		UseUTC:  true,
 		XAxis:   echartsAxis{Type: axisTime},
 		YAxis:   echartsAxis{Type: axisValue, Name: "Listeners"},
 		Series:  []echartsStreamSeries{{Type: seriesLine, Step: "end", Data: data, ShowSymbol: len(data) == 1}},
