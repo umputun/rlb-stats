@@ -70,7 +70,7 @@ Then point `--geoip-db` at the file and restart rlb-stats after each update.
 Server-side rendered using htmx 4, Pico CSS 2 and ECharts 6. Loads JS/CSS from `cdn.jsdelivr.net`, pinned to exact versions with integrity hashes.
 
 - Summary cards: total downloads for 1 hour, 24 hours, 1 week, 1 month and all time, with total bandwidth
-- Downloads histogram (ECharts bar chart) with selectable periods (1h, 12h, 24h, 10d, 30d, 90d, 1y, all). Bars are whole clock or calendar periods in the server's time zone (for example 15 minutes for 24h, a day for 90d, a week starting on Monday for 1y), about 120 per chart. A bar cut by an end of the period, the oldest one when it starts before the period and the newest one while it is in progress, counts only the downloads inside the period; such bars are faded in the chart and marked partial in the table. Beside the chart a table lists the same bars with downloads and bandwidth, newest first; rows shorter than a day are labelled in the viewer's time zone like the chart. With `--feed-url`, a dashed line marks each episode released in the period at the start of the bar it falls in, labelled with its title while there are ten lines or fewer
+- Downloads histogram (ECharts bar chart) with selectable periods (1h, 12h, 24h, 10d, 30d, 90d, 1y, all). Bars are whole clock or calendar periods in the `--time-zone` zone (for example 15 minutes for 24h, a day for 90d, a week starting on Monday for 1y), about 120 per chart. A bar cut by an end of the period, the oldest one when it starts before the period and the newest one while it is in progress, counts only the downloads inside the period; such bars are faded in the chart and marked partial in the table. Beside the chart a table lists the same bars with downloads and bandwidth, newest first; rows are labelled in the same zone as the chart. With `--feed-url`, a dashed line marks each episode released in the period at the start of the bar it falls in, labelled with its title while there are ten lines or fewer
 - Episodes since release: cumulative downloads of the eight newest episodes by hour since each one's first download, over 24 hours, 48 hours or 7 days, and a table of each episode's downloads at 24 hours, 48 hours and 7 days. An episode is a file first downloaded at least a day after the stored history begins whose downloads reach a fifth of the best release's over the same first hours, up to a day; this leaves out back-catalogue files and shows a new release within minutes
 - Live stream broadcasts: listeners connected over the latest broadcast, and peak, listeners and average listening time per broadcast (nginx tail mode with `--stream-host`)
 - Top files with download count. Each file, like each episode in the chart above, links to its episode page
@@ -80,6 +80,8 @@ Server-side rendered using htmx 4, Pico CSS 2 and ECharts 6. Loads JS/CSS from `
 - Top cities (nginx tail mode, with a city edition of the GeoIP database): downloads per city, read from the request records of the period, with how many of the period's downloads have a city. The figures are reused for a minute, or for ten minutes with a period longer than a day, when the section says when they were read
 - Top apps (nginx tail mode): downloads per podcast app, browser, library or bot, named from the User-Agent header by the OPAWG list, with each one's share; downloads whose agent the list does not know are shown as Unrecognised. Apps are counted with the minute counts from this version on, so a period reaching further back says how many of its downloads have an app
 - Peak hours heatmap (24h x 7 days), coloured in bands of 1, 2 and 5 of each power of ten (200+, 500+, 1k+, 2k+ and so on), so the hours of a release day do not wash out the rest of the week
+
+Every day, hour and time on the pages (histogram bars and their table, Peak Hours, episode dates, Live Stream broadcasts) is in one zone, `--time-zone`, UTC by default, and the dashboard names it under the period buttons, so a day is the same for everyone who looks.
 
 Period switching uses HTMX without full page reloads. Dark mode is handled by Picocss.
 
@@ -162,7 +164,8 @@ The multi-value `--nginx-*` and `--feed-url` flags take one value per occurrence
 | `--nginx-min-bytes` | `NGINX_MIN_BYTES` | `1048576`     | bytes one listener must receive of a file within 24 hours for a download |
 | `--records-keep` | `RECORDS_KEEP` | `9600h` (400 days)   | how long to keep per-request records, at least `48h`; `0` for ever |
 | `--dbg`          | `DEBUG`        | `false`              | debug mode (adds parse-skip DEBUG logs)               |
-|                  | `TIME_ZONE`    | `America/Chicago`    | container timezone                                    |
+| `--time-zone`    | `STATS_TIME_ZONE` | `UTC`             | zone of the days, hours and times the pages show, such as `Europe/Moscow` |
+|                  | `TIME_ZONE`    | `America/Chicago`    | container timezone, used for the log's timestamps       |
 
 ## Running from source
 

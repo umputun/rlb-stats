@@ -31,7 +31,7 @@ const (
 type CityData struct {
 	Total   int    // the period's downloads in the minute counts when the records were read
 	Located int    // counted downloads in the period whose record has a city
-	ReadAt  string // when the records were read, in the server's time zone; empty for a period up to a day
+	ReadAt  string // when the records were read, in the dashboard's zone; empty for a period up to a day
 	Rows    []CityStats
 	points  []cityPoint // cities with coordinates, the most downloads first, up to cityMapPoints
 }
@@ -146,7 +146,7 @@ func (s *Server) topCities(ctx context.Context, period string, dur time.Duration
 			// the figures are kept for a while, so they are compared with the total they were read with
 			d.Total = total
 			if ttl > shortCitiesTTL {
-				d.ReadAt = now.In(time.Local).Format("15:04")
+				d.ReadAt = now.In(s.zone()).Format("15:04")
 			}
 		}
 		return d, err

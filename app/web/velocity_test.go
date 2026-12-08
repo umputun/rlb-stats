@@ -54,11 +54,13 @@ func TestBuildVelocityData(t *testing.T) {
 	curves := []episodeCurve{{name: "/rtfiles/rt_podcast935.mp3", first: first, age: 3*time.Hour + 30*time.Minute,
 		hourly: []int{100, 40, 0, 10}}}
 
-	d := buildVelocityData(curves, "24h")
+	kolkata, err := time.LoadLocation("Asia/Kolkata")
+	require.NoError(t, err)
+	d := buildVelocityData(curves, "24h", kolkata)
 	assert.Equal(t, "24h", d.Horizon)
 	require.Len(t, d.Episodes, 1)
 	assert.Equal(t, EpisodeStat{Name: "rt_podcast935", File: "rt_podcast935.mp3", First: "2026-11-03T21:00:00Z",
-		FirstLbl: first.In(time.Local).Format("2006-01-02 15:04"), At24: -1, At48: -1, At7d: -1}, d.Episodes[0])
+		FirstLbl: "2026-11-04 02:30", At24: -1, At48: -1, At7d: -1}, d.Episodes[0], "labelled in the dashboard's zone")
 
 	var opt struct {
 		XAxis  struct{ Max int } `json:"xAxis"`

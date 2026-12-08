@@ -14,6 +14,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	_ "time/tzdata" // zone names work without the system zone database, as in a minimal container
 
 	log "github.com/go-pkgz/lgr"
 	"github.com/jessevdk/go-flags"
@@ -49,6 +50,8 @@ type opts struct {
 	NginxCF        bool          `long:"nginx-cloudflare" env:"NGINX_CLOUDFLARE" description:"take client IP and country from Cloudflare's headers; only for nginx reachable through Cloudflare alone"`
 	NginxFromStart bool          `long:"nginx-from-start" env:"NGINX_FROM_START" description:"with no saved read position for the log, read it from its beginning instead of its end"`
 
+	TimeZone string `long:"time-zone" env:"STATS_TIME_ZONE" default:"UTC" description:"time zone of the days, hours and times the pages show, such as UTC or Europe/Moscow"`
+
 	Dbg bool `long:"dbg" env:"DEBUG" description:"debug mode"`
 }
 
@@ -70,12 +73,16 @@ func main() {
 	}
 	log.Printf("rlb-stats %s", revision)
 
+	zone, err := time.LoadLocation(opts.TimeZone)
+	if err != nil {
+		log.Fatalf("[ERROR] unknown time zone %q: %v", opts.TimeZone, err)
+	}
+
 	// validate the filter before opening the DB or signal handler so a bad flag combination
 	// fails fast without having to tear anything down. nil filter is only used when
 	// opts.NginxLog is set; the branch below guards that.
 	var filter nginx.Filter
 	if opts.NginxLog != "" {
-		var err error
 		filter, err = nginx.NewFilter(opts.NginxMethod, opts.NginxStatus, opts.NginxPath, opts.NginxHost)
 		if err != nil {
 			log.Fatalf("[ERROR] invalid nginx filter: %v", err)
@@ -147,6 +154,7 @@ func main() {
 		Version:    revision,
 		WebappDir:  opts.WebappDir,
 		GeoCredit:  geoCredit,
+		Location:   zone,
 	}
 	if opts.NginxLog != "" {
 		webServer.Records, webServer.Places, webServer.RecordPages = storage, storage, storage // request records are kept in nginx tail mode only

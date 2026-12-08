@@ -416,7 +416,7 @@ func TestComputeHeatmap(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			cells := computeHeatmap(tc.candles, store.AllNode)
+			cells := computeHeatmap(tc.candles, store.AllNode, time.UTC)
 			tc.checks(t, cells)
 		})
 	}

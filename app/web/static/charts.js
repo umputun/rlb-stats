@@ -75,20 +75,6 @@ function disposeDetached() {
     });
 }
 
-// localiseTimes rewrites each <time data-local> in the viewer's time zone, which is the one
-// the ECharts time axis uses, so the table beside the chart labels its rows the way the chart
-// does. rows for whole days, weeks and months carry no data-local: they name a calendar date
-// on the server, which shifting to another zone would turn into the day before or after.
-// the server-rendered text stays when the date can't parse.
-function localiseTimes() {
-    var opts = {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23"};
-    document.querySelectorAll("time[data-local]").forEach(function (el) {
-        var d = new Date(el.getAttribute("datetime"));
-        if (isNaN(d.getTime())) return;
-        el.textContent = d.toLocaleString(undefined, opts);
-    });
-}
-
 // resize all active chart instances when window size changes. a chart whose box has no width
 // or no height is skipped, since ECharts 6.1.0 throws resizing a map to such a box; a later
 // resize that finds it a size resizes it. each chart is resized on its own, so one that throws
@@ -109,12 +95,10 @@ window.addEventListener("resize", function () {
 // after an htmx swap settles: drop the charts it removed, then draw the new ones
 document.addEventListener("htmx:after:settle", function () {
     disposeDetached();
-    localiseTimes();
     initCharts();
 });
 
 // init charts on initial page load
 document.addEventListener("DOMContentLoaded", function () {
-    localiseTimes();
     initCharts();
 });

@@ -48,6 +48,7 @@ type Server struct {
 	Places      PlaceSource      // where counted downloads came from; nil leaves out Top Cities and the map's points
 	RecordPages RecordPager      // request records for GET /api/records; nil answers it with 404
 	RecordsKeep time.Duration    // how long request records are kept, 0 for ever; sessions older are gone
+	Location    *time.Location   // time zone of every day, hour and time the pages show; nil for UTC
 	address     string           // set only in tests
 	now         func() time.Time // set only in tests; time.Now when nil
 	templates   *template.Template
@@ -377,6 +378,7 @@ func (s *Server) buildDashboardData(r *http.Request) (*DashboardData, error) {
 	if s.now != nil {
 		now = s.now()
 	}
+	loc := s.zone()
 
 	// oldest timestamp in the store, used for the all-time summary and the "all" chart period
 	oldest, _, err := s.Engine.TimeRange(ctx)
@@ -442,7 +444,7 @@ func (s *Server) buildDashboardData(r *http.Request) (*DashboardData, error) {
 		})
 	}
 
-	// histogram buckets on round clock and calendar boundaries in the server's time zone
+	// histogram buckets on round clock and calendar boundaries in the dashboard's zone
 	step := chartStep(now.Sub(chartFrom))
 
 	// the oldest bucket starts on the boundary before chartFrom and the newest runs past now;
@@ -456,11 +458,11 @@ func (s *Server) buildDashboardData(r *http.Request) (*DashboardData, error) {
 	if s.Releases != nil {
 		releases = s.Releases.Releases(chartFrom, now)
 	}
-	chartJSON, chartRows := buildChartData(ctx, chartCandles, step, view, partialFrom, now, time.Local, releases)
-	velocity := buildVelocityData(computeVelocity(allCandles, now, velocityEpisodes), horizon)
+	chartJSON, chartRows := buildChartData(ctx, chartCandles, step, view, partialFrom, now, loc, releases)
+	velocity := buildVelocityData(computeVelocity(allCandles, now, velocityEpisodes), horizon, loc)
 	var stream StreamData
 	if s.Sessions != nil {
-		if stream, err = computeStream(ctx, s.Sessions, now, s.RecordsKeep); err != nil {
+		if stream, err = computeStream(ctx, s.Sessions, now, s.RecordsKeep, loc); err != nil {
 			log.Printf("[WARN] can't read live stream sessions: %v", err)
 		}
 	}
@@ -470,8 +472,9 @@ func (s *Server) buildDashboardData(r *http.Request) (*DashboardData, error) {
 		ChartRows:   chartRows,
 		Velocity:    velocity,
 		Stream:      stream,
-		HeatmapJSON: buildHeatmapData(computeHeatmap(chartCandles, view)),
+		HeatmapJSON: buildHeatmapData(computeHeatmap(chartCandles, view, loc)),
 		Period:      period,
+		TimeZone:    loc.String(),
 		Node:        node,
 		NodeNames:   nodeNames,
 	}
@@ -500,6 +503,14 @@ func (s *Server) buildDashboardData(r *http.Request) (*DashboardData, error) {
 		data.GeoCredit = s.GeoCredit
 	}
 	return data, nil
+}
+
+// zone returns the time zone the pages show times in
+func (s *Server) zone() *time.Location {
+	if s.Location == nil {
+		return time.UTC
+	}
+	return s.Location
 }
 
 // GET /api/candle?from=2022-04-06T05:06:17.041Z&to=2022-04-06T06:06:17.041Z&max_points=100&files=10

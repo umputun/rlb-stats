@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -29,6 +30,7 @@ type DashboardData struct {
 	Cities      *CityData      // top cities with the map's points, nginx tail mode only; nil without records
 	HeatmapJSON template.JS    // pre-built ECharts heatmap option
 	Period      string         // currently selected period
+	TimeZone    string         // name of the zone every day, hour and time on the page is in
 	Velocity    VelocityData   // recent episodes' downloads since release, independent of the period
 	Stream      StreamData     // recent live stream broadcasts, independent of the period and node
 	Node        string         // selected node, empty for the aggregate of all nodes
@@ -48,8 +50,8 @@ type SummaryData struct {
 // ChartRow is one bucket of the downloads histogram, listed in the table beside the chart
 type ChartRow struct {
 	Start      string // bucket start as RFC 3339 in UTC, for the <time> element
-	Label      string // bucket start in the server's time zone; the page rewrites it in the viewer's
-	DateOnly   bool   // buckets of a day or longer show the date without the time
+	Label      string // bucket start in the dashboard's zone (--time-zone), with the zone's abbreviation when a clock change repeats it
+	DateOnly   bool   // buckets of a day or longer show the date without the time; kept for overridden templates
 	Partial    bool   // the bucket reaches past either end of the period, so it counts only part of it
 	Count      int
 	HumanBytes string // empty when the bucket has no byte count, as RLB inserts carry none
@@ -321,15 +323,16 @@ func computeNodeStats(candles []store.Candle) []NodeStats {
 	return nodes
 }
 
-// computeHeatmap buckets candle data by (hour, weekday) using StartMinute,
+// computeHeatmap buckets candle data by (hour, weekday) of StartMinute in loc,
 // sums Volume of the named node (store.AllNode for the aggregate) into a 24x7 grid.
 // Weekday: 0=Monday, 6=Sunday
-func computeHeatmap(candles []store.Candle, node string) []HeatmapCell {
+func computeHeatmap(candles []store.Candle, node string, loc *time.Location) []HeatmapCell {
 	var grid [24][7]int
 
 	for _, c := range candles {
-		hour := c.StartMinute.Hour()
-		wd := int(c.StartMinute.Weekday()) // Sunday=0, Monday=1, ..., Saturday=6
+		t := c.StartMinute.In(loc)
+		hour := t.Hour()
+		wd := int(t.Weekday()) // Sunday=0, Monday=1, ..., Saturday=6
 		// convert to Monday=0 ... Sunday=6
 		wd = (wd + 6) % 7
 
@@ -364,6 +367,7 @@ const (
 
 // echartsBarOption is the ECharts option structure for a bar chart
 type echartsBarOption struct {
+	UseUTC  bool           `json:"useUTC"` // the times are wall times of the dashboard's zone, see wallMillis
 	XAxis   echartsAxis    `json:"xAxis"`
 	YAxis   echartsAxis    `json:"yAxis"`
 	Series  []echartsBar   `json:"series"`
@@ -613,18 +617,27 @@ func buildChartData(ctx context.Context, candles []store.Candle, step time.Durat
 	if !now.IsZero() {
 		current = bucketStart(now, step, loc)
 	}
-	data := make([]any, 0, len(buckets))
+	type chartBar struct {
+		x       int64
+		volume  int
+		partial bool
+	}
+	bars := map[int64]*chartBar{} // by wall time: the hour a clock goes back gives two buckets each
 	rows := make([]ChartRow, len(buckets))
+	labels := map[string]int{}
 	for i, b := range buckets {
 		// every candle is at or before now, so only the newest bucket can hold now; comparing
 		// the others too would mark a finished bucket that a clock change put after current
 		inProgress := i == len(buckets)-1 && !current.IsZero() && !b.start.Before(current)
 		partial := (!from.IsZero() && b.start.Before(from)) || inProgress
-		point := []any{b.start.UnixMilli(), b.volume}
-		if partial {
-			data = append(data, echartsBarItem{Value: point, ItemStyle: echartsItemStyle{Opacity: partialBarOpacity}})
+		// the chart draws wall times, so the buckets of a repeated hour share the bar of their
+		// wall time there; the table keeps them apart
+		x := wallMillis(b.start, loc)
+		if bar, ok := bars[x]; ok {
+			bar.volume += b.volume
+			bar.partial = bar.partial || partial
 		} else {
-			data = append(data, point)
+			bars[x] = &chartBar{x: x, volume: b.volume, partial: partial}
 		}
 		row := ChartRow{
 			Start:    b.start.UTC().Format(time.RFC3339),
@@ -637,10 +650,32 @@ func buildChartData(ctx context.Context, candles []store.Candle, step time.Durat
 			row.HumanBytes = humanBytes(b.bytes)
 		}
 		rows[len(buckets)-1-i] = row
+		labels[row.Label]++
+	}
+	for i := range rows { // a label the repeated hour of a clock change gives two buckets
+		if labels[rows[i].Label] > 1 {
+			start, _ := time.Parse(time.RFC3339, rows[i].Start)
+			rows[i].Label += " " + start.In(loc).Format("MST")
+		}
+	}
+	merged := make([]*chartBar, 0, len(bars))
+	for _, bar := range bars {
+		merged = append(merged, bar)
+	}
+	slices.SortFunc(merged, func(a, b *chartBar) int { return cmp.Compare(a.x, b.x) })
+	data := make([]any, 0, len(merged))
+	for _, m := range merged {
+		point := []any{m.x, m.volume}
+		if m.partial {
+			data = append(data, echartsBarItem{Value: point, ItemStyle: echartsItemStyle{Opacity: partialBarOpacity}})
+			continue
+		}
+		data = append(data, point)
 	}
 
 	marks, xAxis := releaseLines(releases, buckets, step, loc)
 	opt := echartsBarOption{
+		UseUTC:  true,
 		XAxis:   xAxis,
 		YAxis:   downloadsAxis,
 		Series:  []echartsBar{{Type: "bar", Data: data, MarkLine: releaseMarkLine(marks, "insideEndTop")}},
@@ -772,13 +807,13 @@ func releaseLines(releases []feed.Episode, buckets []chartBucket, step time.Dura
 		if i >= 0 && at.Before(buckets[i].start) {
 			at = buckets[i].start
 		}
-		ms := at.UnixMilli()
-		if len(buckets) == 0 || ms < buckets[0].start.UnixMilli() {
+		ms := wallMillis(at, loc) // the chart's x axis is wall times of the zone
+		if len(buckets) == 0 || ms < wallMillis(buckets[0].start, loc) {
 			if xAxis.Min == nil || ms < minAt {
 				minAt, xAxis.Min = ms, ms
 			}
 		}
-		if len(buckets) == 0 || ms > buckets[len(buckets)-1].start.UnixMilli() {
+		if len(buckets) == 0 || ms > wallMillis(buckets[len(buckets)-1].start, loc) {
 			if xAxis.Max == nil || ms > maxAt {
 				maxAt, xAxis.Max = ms, ms
 			}
@@ -791,4 +826,12 @@ func releaseLines(releases []feed.Episode, buckets []chartBucket, step time.Dura
 		marks = append(marks, echartsMarkPoint{Name: name, XAxis: ms})
 	}
 	return marks, xAxis
+}
+
+// wallMillis returns t as milliseconds of the wall clock in loc read as UTC. ECharts draws a
+// time axis in the viewer's zone or in UTC only, so the charts are given wall times of the
+// dashboard's zone and told to use UTC, which shows every viewer the same hours.
+func wallMillis(t time.Time, loc *time.Location) int64 {
+	_, offset := t.In(loc).Zone()
+	return t.UnixMilli() + int64(offset)*1000
 }
