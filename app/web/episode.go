@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"path"
 	"sort"
-	"sync"
 	"time"
 
 	log "github.com/go-pkgz/lgr"
@@ -297,49 +296,6 @@ func shareRows(counts map[string]int, total int) []ShareStats {
 	return rows
 }
 
-// listenerCache keeps each episode's listener figures for episodeCacheTTL, and lets one
-// request read the records while the others for the same episode wait for its answer
-type listenerCache struct {
-	mu      sync.Mutex
-	entries map[string]*listenerEntry
-}
-
-type listenerEntry struct {
-	done chan struct{} // closed when data and err are set
-	at   time.Time
-	data *ListenerData
-	err  error
-}
-
-// get returns the figures of name, computing them when there are none younger than the TTL
-func (c *listenerCache) get(name string, now time.Time, compute func() (*ListenerData, error)) (*ListenerData, error) {
-	c.mu.Lock()
-	if c.entries == nil {
-		c.entries = map[string]*listenerEntry{}
-	}
-	e, ok := c.entries[name]
-	if ok {
-		select {
-		case <-e.done:
-			if now.Sub(e.at) >= episodeCacheTTL || e.err != nil {
-				ok = false
-			}
-		default: // still being computed: wait for it
-		}
-	}
-	if !ok {
-		e = &listenerEntry{done: make(chan struct{}), at: now}
-		c.entries[name] = e
-		c.mu.Unlock()
-		e.data, e.err = compute()
-		close(e.done)
-		return e.data, e.err
-	}
-	c.mu.Unlock()
-	<-e.done
-	return e.data, e.err
-}
-
 // episodeListenersTimeout bounds one read of an episode's records; the read does not stop
 // when the request that started it goes away, since other requests may be waiting for it
 const episodeListenersTimeout = time.Minute
@@ -381,7 +337,7 @@ func (s *Server) episodePage(w http.ResponseWriter, r *http.Request) {
 	data.GeoCredit = s.GeoCredit
 	if s.Records != nil {
 		total := data.Downloads
-		listeners, lerr := s.listeners.get(name, now, func() (*ListenerData, error) {
+		listeners, lerr := s.listeners.get(name, now, episodeCacheTTL, func() (*ListenerData, error) {
 			lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), episodeListenersTimeout)
 			defer cancel()
 			l, err := computeListeners(lctx, s.Records, name)

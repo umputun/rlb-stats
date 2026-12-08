@@ -19,10 +19,11 @@
 {{template "velocity" .}}
 {{template "stream" .}}
 {{if .Node}}
-<p><small>Top files, countries and apps are counted across all nodes and are shown in the "All nodes" view.</small></p>
+<p><small>Top files, countries, cities and apps are counted across all nodes and are shown in the "All nodes" view.</small></p>
 {{else}}
 {{template "files" .}}
 {{template "countries" .}}
+{{template "cities" .}}
 {{template "apps" .}}
 {{end}}
 {{template "heatmap" .}}

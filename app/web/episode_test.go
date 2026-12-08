@@ -156,8 +156,8 @@ func TestShareRowsLimit(t *testing.T) {
 	assert.Equal(t, episodeTopRows+5, rows[0].Count)
 }
 
-func TestListenerCache(t *testing.T) {
-	var c listenerCache
+func TestSharedCache(t *testing.T) {
+	var c sharedCache[*ListenerData]
 	now := time.Date(2026, 12, 5, 20, 0, 0, 0, time.UTC)
 	var calls atomic.Int32
 	compute := func() (*ListenerData, error) {
@@ -168,7 +168,7 @@ func TestListenerCache(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 5 {
 		wg.Go(func() {
-			got, err := c.get("e.mp3", now, compute)
+			got, err := c.get("e.mp3", now, episodeCacheTTL, compute)
 			assert.NoError(t, err)
 			assert.Equal(t, 1, got.Unique)
 		})
@@ -176,15 +176,15 @@ func TestListenerCache(t *testing.T) {
 	wg.Wait()
 	assert.Equal(t, int32(1), calls.Load(), "concurrent requests share one read")
 
-	got, _ := c.get("e.mp3", now.Add(episodeCacheTTL-time.Second), compute)
+	got, _ := c.get("e.mp3", now.Add(episodeCacheTTL-time.Second), episodeCacheTTL, compute)
 	assert.Equal(t, 1, got.Unique, "reused within the TTL")
-	got, _ = c.get("e.mp3", now.Add(episodeCacheTTL), compute)
+	got, _ = c.get("e.mp3", now.Add(episodeCacheTTL), episodeCacheTTL, compute)
 	assert.Equal(t, 2, got.Unique, "read again after it")
 
 	fail := errors.New("boom")
-	_, err := c.get("f.mp3", now, func() (*ListenerData, error) { return nil, fail })
+	_, err := c.get("f.mp3", now, episodeCacheTTL, func() (*ListenerData, error) { return nil, fail })
 	require.ErrorIs(t, err, fail)
-	got, err = c.get("f.mp3", now, compute)
+	got, err = c.get("f.mp3", now, episodeCacheTTL, compute)
 	require.NoError(t, err)
 	assert.Equal(t, 3, got.Unique, "an error is not kept")
 }
