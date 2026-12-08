@@ -6,9 +6,10 @@
 <body>
     <main class="container">
         <p><a href="/">&larr; RLB Stats</a></p>
-        <h1>{{.Name}}</h1>
+        {{if .Title}}<hgroup><h1>{{.Title}}</h1><p>{{.Name}}</p></hgroup>{{else}}<h1>{{.Name}}</h1>{{end}}
         <section class="summary-grid">
             <article><h3>{{.Downloads}}</h3><small>downloads</small></article>
+            {{if .Released}}<article><h3><time datetime="{{.Released}}">{{.ReleasedLbl}}</time></h3><small>released</small></article>{{end}}
             <article><h3><time datetime="{{.First}}">{{.FirstLbl}}</time></h3><small>first download</small></article>
             {{with .Listeners}}{{if .Downloads}}
             <article><h3>{{.Unique}}</h3><small>listeners</small></article>

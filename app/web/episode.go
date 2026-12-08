@@ -15,6 +15,7 @@ import (
 
 	log "github.com/go-pkgz/lgr"
 
+	"github.com/umputun/rlb-stats/app/feed"
 	"github.com/umputun/rlb-stats/app/geo"
 	"github.com/umputun/rlb-stats/app/store"
 )
@@ -25,6 +26,13 @@ import (
 type RecordSource interface {
 	FileDownloads(ctx context.Context, name string, fn func(store.Record) error) error
 	CountedListeners(ctx context.Context, to time.Time, fn func(listener []byte, end time.Time) error) error
+}
+
+// ReleaseSource tells the title and release time of an episode file, and the episodes released
+// in a period, as feed.Feed does from podcast feeds
+type ReleaseSource interface {
+	Episode(name string) (feed.Episode, bool)
+	Releases(from, to time.Time) []feed.Episode
 }
 
 const (
@@ -38,13 +46,16 @@ const (
 // EpisodeData is the page of one episode: one file name, under every path and host it was
 // downloaded from
 type EpisodeData struct {
-	Name      string
-	First     string // first download as RFC 3339 in UTC, for the <time> element
-	FirstLbl  string // first download in the server's time zone, with the year
-	Downloads int    // every download in the minute counts
-	ChartJSON template.JS
-	Listeners *ListenerData // nil without request records
-	GeoCredit geo.Credit    // attribution for the database that located the listeners, if any
+	Name        string
+	Title       string // the feed item's title, empty without one
+	Released    string // the feed item's release time as RFC 3339 in UTC, empty without one
+	ReleasedLbl string // the release time in the server's time zone, with the year
+	First       string // first download as RFC 3339 in UTC, for the <time> element
+	FirstLbl    string // first download in the server's time zone, with the year
+	Downloads   int    // every download in the minute counts
+	ChartJSON   template.JS
+	Listeners   *ListenerData // nil without request records
+	GeoCredit   geo.Credit    // attribution for the database that located the listeners, if any
 }
 
 // ListenerData is what the request records say about an episode's downloads
@@ -83,8 +94,9 @@ type ShareStats struct {
 var errNoEpisode = errors.New("no downloads of this file")
 
 // computeEpisode sums the downloads of every file whose base name is name, by day in loc, from
-// candles sorted by StartMinute. It returns errNoEpisode when no file has that name.
-func computeEpisode(candles []store.Candle, name string, loc *time.Location) (EpisodeData, error) {
+// candles sorted by StartMinute, with the feed item rel of the file when it has one (ok). It
+// returns errNoEpisode when no file has that name.
+func computeEpisode(candles []store.Candle, name string, rel feed.Episode, ok bool, loc *time.Location) (EpisodeData, error) {
 	var first time.Time
 	total := 0
 	daily := map[time.Time]int{}
@@ -104,13 +116,22 @@ func computeEpisode(candles []store.Candle, name string, loc *time.Location) (Ep
 	if total == 0 {
 		return EpisodeData{}, errNoEpisode
 	}
-	return EpisodeData{
+	res := EpisodeData{
 		Name:      name,
 		First:     first.UTC().Format(time.RFC3339),
 		FirstLbl:  first.In(loc).Format("2 Jan 2006 15:04"),
 		Downloads: total,
-		ChartJSON: buildEpisodeChart(daily),
-	}, nil
+	}
+	var released time.Time
+	if ok {
+		res.Title, released = rel.Title, rel.Published
+		if !released.IsZero() {
+			res.Released = released.UTC().Format(time.RFC3339)
+			res.ReleasedLbl = released.In(loc).Format("2 Jan 2006 15:04")
+		}
+	}
+	res.ChartJSON = buildEpisodeChart(daily, released)
+	return res, nil
 }
 
 // echartsEpisodeOption is the ECharts option of the episode chart: downloads per day as bars
@@ -128,16 +149,18 @@ type echartsEpisodeOption struct {
 }
 
 type echartsEpisodeSeries struct {
-	Name       string `json:"name"`
-	Type       string `json:"type"`
-	YAxisIndex int    `json:"yAxisIndex"`
-	ShowSymbol *bool  `json:"showSymbol,omitempty"`
-	Data       []int  `json:"data"`
+	Name       string           `json:"name"`
+	Type       string           `json:"type"`
+	YAxisIndex int              `json:"yAxisIndex"`
+	ShowSymbol *bool            `json:"showSymbol,omitempty"`
+	Data       []int            `json:"data"`
+	MarkLine   *echartsMarkLine `json:"markLine,omitempty"`
 }
 
 // buildEpisodeChart turns downloads per day into the chart option, with every day from the
-// first to the last, empty days included
-func buildEpisodeChart(daily map[time.Time]int) template.JS {
+// first to the last, empty days included. A non-zero released marks its day when that day is
+// on the chart.
+func buildEpisodeChart(daily map[time.Time]int, released time.Time) template.JS {
 	days := make([]time.Time, 0, len(daily))
 	for d := range daily {
 		days = append(days, d)
@@ -145,14 +168,23 @@ func buildEpisodeChart(daily map[time.Time]int) template.JS {
 	sort.Slice(days, func(i, j int) bool { return days[i].Before(days[j]) })
 	var labels []string
 	var bars, running []int
+	var marks []echartsMarkPoint
 	sum := 0
 	if len(days) > 0 {
 		loc := days[0].Location()
+		var releaseDay time.Time
+		if !released.IsZero() {
+			r := released.In(loc)
+			releaseDay = dayStart(r.Year(), r.Month(), r.Day(), loc)
+		}
 		// the next day is built from the calendar date, since adding 24 hours, or a day to a
 		// midnight a clock change skips, can land on the same day again
 		for d := days[0]; !d.After(days[len(days)-1]); d = dayStart(d.Year(), d.Month(), d.Day()+1, loc) {
 			sum += daily[d]
 			labels = append(labels, d.Format("2 Jan 2006"))
+			if d.Equal(releaseDay) {
+				marks = append(marks, echartsMarkPoint{Name: "released", XAxis: labels[len(labels)-1]})
+			}
 			bars = append(bars, daily[d])
 			running = append(running, sum)
 		}
@@ -164,7 +196,7 @@ func buildEpisodeChart(daily map[time.Time]int) template.JS {
 		XAxis:   echartsCatAxis{Type: axisCategory, Data: labels},
 		YAxis:   []echartsAxis{{Type: axisValue, Name: "per day"}, {Type: axisValue, Name: "total"}},
 		Series: []echartsEpisodeSeries{
-			{Name: "Downloads per day", Type: "bar", Data: bars},
+			{Name: "Downloads per day", Type: "bar", Data: bars, MarkLine: releaseMarkLine(marks, "end")}, // above the plot, clear of the bar
 			{Name: "Total", Type: seriesLine, YAxisIndex: 1, ShowSymbol: &oneDay, Data: running},
 		},
 	}
@@ -336,7 +368,12 @@ func (s *Server) episodePage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to load episode data", http.StatusInternalServerError)
 		return
 	}
-	data, err := computeEpisode(candles, name, time.Local)
+	var rel feed.Episode
+	var inFeed bool
+	if s.Releases != nil {
+		rel, inFeed = s.Releases.Episode(name)
+	}
+	data, err := computeEpisode(candles, name, rel, inFeed, time.Local)
 	if errors.Is(err, errNoEpisode) {
 		http.Error(w, "no downloads of this file", http.StatusNotFound)
 		return

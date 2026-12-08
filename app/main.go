@@ -18,6 +18,7 @@ import (
 	log "github.com/go-pkgz/lgr"
 	"github.com/jessevdk/go-flags"
 
+	"github.com/umputun/rlb-stats/app/feed"
 	"github.com/umputun/rlb-stats/app/geo"
 	"github.com/umputun/rlb-stats/app/nginx"
 	"github.com/umputun/rlb-stats/app/store"
@@ -29,6 +30,8 @@ type opts struct {
 	BoltDB    string `long:"bolt" env:"BOLT_FILE" default:"/tmp/rlb-stats.bd" description:"boltdb file path"`
 	Port      int    `long:"port" env:"PORT" default:"8080" description:"Web server port"`
 	WebappDir string `long:"webapp" env:"WEBAPP" default:"webapp" description:"directory overriding the embedded UI, used if present"`
+
+	FeedURL []string `long:"feed-url" env:"FEED_URL" env-delim:"," description:"podcast RSS feed for episode titles and release times; comma-separated or repeated, the first listed wins"`
 
 	// Nginx tail mode. When NginxLog is set, rlb-stats tails that file and feeds parsed
 	// records through the same aggregator and store used by /api/insert. See README for
@@ -147,6 +150,12 @@ func main() {
 	}
 	if opts.NginxLog != "" {
 		webServer.Records = storage // request records are kept in nginx tail mode only
+	}
+	if urls := feed.CleanURLs(opts.FeedURL); len(urls) > 0 {
+		releases := &feed.Feed{URLs: urls}
+		go releases.Run(ctx)
+		webServer.Releases = releases
+		log.Printf("[INFO] episode titles from %d podcast feeds", len(urls))
 	}
 	if opts.NginxLog != "" && opts.StreamHost != "" {
 		webServer.Sessions, webServer.RecordsKeep = storage, keep
