@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html/template"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/umputun/rlb-stats/app/feed"
@@ -461,23 +462,17 @@ type echartsGrid struct {
 
 // echartsHeatmapOption is the ECharts option structure for a heatmap
 type echartsHeatmapOption struct {
-	XAxis     echartsCatAxis   `json:"xAxis"`
-	YAxis     echartsCatAxis   `json:"yAxis"`
-	VisualMap echartsVisualMap `json:"visualMap"`
-	Series    []echartsHeatmap `json:"series"`
-	Tooltip   echartsTooltip   `json:"tooltip"`
-	Grid      echartsGrid      `json:"grid"`
+	XAxis     echartsCatAxis      `json:"xAxis"`
+	YAxis     echartsCatAxis      `json:"yAxis"`
+	VisualMap echartsPiecewiseMap `json:"visualMap"`
+	Series    []echartsHeatmap    `json:"series"`
+	Tooltip   echartsTooltip      `json:"tooltip"`
+	Grid      echartsGrid         `json:"grid"`
 }
 
 type echartsCatAxis struct {
 	Type string   `json:"type"`
 	Data []string `json:"data"`
-}
-
-type echartsVisualMap struct {
-	Min        int  `json:"min"`
-	Max        int  `json:"max"`
-	Calculable bool `json:"calculable"`
 }
 
 type echartsHeatmap struct {
@@ -660,6 +655,67 @@ func buildChartData(ctx context.Context, candles []store.Candle, step time.Durat
 	return template.JS(b), rows //nolint:gosec // trusted server-generated JSON
 }
 
+// heatBands are the colour bands of the Peak Hours cells: 1, 2 and 5 of each power of ten,
+// from the band of the quietest hour with downloads up to the busiest. A release day's
+// hours can count a hundred times the rest of the week, and on a linear scale all those other
+// hours would share the palest colour; with these bands an hour of 300 and one of 900 still
+// differ. An hour without downloads is in no band and is drawn as out of range.
+func heatBands(values []int) []echartsPiece {
+	lo, hi := 0, 0
+	for _, v := range values {
+		if v > 0 && (lo == 0 || v < lo) {
+			lo = v
+		}
+		hi = max(hi, v)
+	}
+	if hi == 0 {
+		return []echartsPiece{{Min: 0, Max: 0, Label: "0"}}
+	}
+	step := 1
+	for next := nextHeatStep(step); next <= lo; next = nextHeatStep(step) {
+		step = next
+	}
+	var pieces []echartsPiece
+	for ; step <= hi; step = nextHeatStep(step) {
+		// a band is named by its lower edge, which is always round, so the label is exact and
+		// short enough for the column beside the heatmap; the next band's edge closes it
+		pieces = append(pieces, echartsPiece{Min: step, Max: nextHeatStep(step) - 1, Label: compactCount(step) + "+"})
+	}
+	return pieces
+}
+
+// compactCount writes n with a k or M for thousands and millions, cut to one decimal
+func compactCount(n int) string {
+	unit, suffix := 1, ""
+	switch {
+	case n >= 1_000_000:
+		unit, suffix = 1_000_000, "M"
+	case n >= 1000:
+		unit, suffix = 1000, "k"
+	}
+	tenths := n * 10 / unit
+	if tenths%10 == 0 {
+		return strconv.Itoa(tenths/10) + suffix
+	}
+	return strconv.Itoa(tenths/10) + "." + strconv.Itoa(tenths%10) + suffix
+}
+
+// nextHeatStep returns the band edge after step in the sequence 1, 2, 5, 10, 20, 50, ...
+func nextHeatStep(step int) int {
+	scale := 1
+	for step >= 10*scale {
+		scale *= 10
+	}
+	switch step / scale {
+	case 1:
+		return 2 * scale
+	case 2:
+		return 5 * scale
+	default:
+		return 10 * scale
+	}
+}
+
 // buildHeatmapData marshals HeatmapCell slice into ECharts heatmap option JSON
 func buildHeatmapData(cells []HeatmapCell) template.JS {
 	hours := make([]string, 24)
@@ -668,22 +724,22 @@ func buildHeatmapData(cells []HeatmapCell) template.JS {
 	}
 	weekdays := []string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
 
-	maxVal := 0
 	data := make([][]int, 0, len(cells))
+	values := make([]int, 0, len(cells))
 	for _, c := range cells {
 		data = append(data, []int{c.Hour, c.Weekday, c.Value})
-		if c.Value > maxVal {
-			maxVal = c.Value
-		}
+		values = append(values, c.Value)
 	}
 
 	opt := echartsHeatmapOption{
-		XAxis:     echartsCatAxis{Type: axisCategory, Data: hours},
-		YAxis:     echartsCatAxis{Type: axisCategory, Data: weekdays},
-		VisualMap: echartsVisualMap{Min: 0, Max: maxVal, Calculable: true},
+		XAxis: echartsCatAxis{Type: axisCategory, Data: hours},
+		YAxis: echartsCatAxis{Type: axisCategory, Data: weekdays},
+		// the bands stand in a column right of the grid: ECharts does not wrap a row of them,
+		// and a row of seven is wider than a phone
+		VisualMap: echartsPiecewiseMap{Type: "piecewise", Pieces: heatBands(values), Right: "0", Top: "middle"},
 		Series:    []echartsHeatmap{{Type: "heatmap", Data: data}},
 		Tooltip:   echartsTooltip{Trigger: "item"},
-		Grid:      chartGrid,
+		Grid:      echartsGrid{Left: chartGrid.Left, Right: "130", Bottom: chartGrid.Bottom},
 	}
 
 	b, err := json.Marshal(opt)

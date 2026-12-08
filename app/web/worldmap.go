@@ -91,10 +91,12 @@ type echartsMapTooltip struct {
 
 type echartsPiecewiseMap struct {
 	Type        string         `json:"type"`
-	SeriesIndex int            `json:"seriesIndex"` // the countries; the points keep their own colour
+	SeriesIndex int            `json:"seriesIndex"` // the series the bands colour: the countries on the map, beside the points
 	Pieces      []echartsPiece `json:"pieces"`
-	Left        string         `json:"left"`
-	Bottom      string         `json:"bottom"`
+	Left        string         `json:"left,omitempty"`
+	Right       string         `json:"right,omitempty"`
+	Top         string         `json:"top,omitempty"`
+	Bottom      string         `json:"bottom,omitempty"`
 }
 
 type echartsPiece struct {

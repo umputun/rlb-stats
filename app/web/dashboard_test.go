@@ -606,9 +606,11 @@ func TestBuildHeatmapData(t *testing.T) {
 				var opt map[string]any
 				require.NoError(t, json.Unmarshal([]byte(js), &opt))
 				vm := opt["visualMap"].(map[string]any)
-				assert.Equal(t, float64(0), vm["min"])
-				assert.Equal(t, float64(200), vm["max"])
-				assert.Equal(t, true, vm["calculable"])
+				assert.Equal(t, "piecewise", vm["type"])
+				assert.Len(t, vm["pieces"], 5, "bands from the quietest hour's, 10-19, to the busiest's, 200-499")
+				assert.Equal(t, "0", vm["right"], "the bands stand in a column right of the grid")
+				assert.Equal(t, "middle", vm["top"])
+				assert.NotContains(t, vm, "orient", "a horizontal row does not wrap and is wider than a phone")
 			},
 		},
 		{
@@ -639,6 +641,41 @@ func TestBuildHeatmapData(t *testing.T) {
 			tc.checks(t, string(result))
 		})
 	}
+}
+
+func TestHeatBands(t *testing.T) {
+	pieces := heatBands([]int{0, 230, 900, 1500, 19000, 28000})
+	assert.Equal(t, []echartsPiece{
+		{Min: 200, Max: 499, Label: "200+"}, {Min: 500, Max: 999, Label: "500+"},
+		{Min: 1000, Max: 1999, Label: "1k+"}, {Min: 2000, Max: 4999, Label: "2k+"},
+		{Min: 5000, Max: 9999, Label: "5k+"}, {Min: 10000, Max: 19999, Label: "10k+"},
+		{Min: 20000, Max: 49999, Label: "20k+"},
+	}, pieces, "1-2-5 bands from the quietest hour with downloads to the busiest, named by their exact lower edges")
+	assert.Equal(t, []echartsPiece{{Min: 1, Max: 1, Label: "1+"}, {Min: 2, Max: 4, Label: "2+"}}, heatBands([]int{1, 2}))
+	assert.Equal(t, []echartsPiece{{Min: 5, Max: 9, Label: "5+"}, {Min: 10, Max: 19, Label: "10+"}}, heatBands([]int{5, 10}),
+		"a value on a band edge starts that band")
+	assert.Equal(t, []echartsPiece{{Min: 200, Max: 499, Label: "200+"}}, heatBands([]int{300, 0}),
+		"an hour without downloads does not pull the bands down")
+	assert.Equal(t, []echartsPiece{{Min: 0, Max: 0, Label: "0"}}, heatBands([]int{0, 0}), "no downloads at all")
+	assert.Equal(t, []echartsPiece{{Min: 0, Max: 0, Label: "0"}}, heatBands(nil))
+}
+
+func TestCompactCount(t *testing.T) {
+	for n, want := range map[int]string{0: "0", 7: "7", 999: "999", 1000: "1k", 1999: "1.9k", 20000: "20k",
+		49999: "49.9k", 199999: "199.9k", 1_000_000: "1M", 1_999_999: "1.9M", 2_500_000: "2.5M"} {
+		assert.Equal(t, want, compactCount(n), n)
+	}
+	for _, p := range heatBands([]int{1, 9_000_000}) {
+		assert.LessOrEqual(t, len(p.Label), 5, "every band label is short enough for the legend column: %q", p.Label)
+	}
+}
+
+func TestNextHeatStep(t *testing.T) {
+	var got []int
+	for s := 1; s <= 1000; s = nextHeatStep(s) {
+		got = append(got, s)
+	}
+	assert.Equal(t, []int{1, 2, 5, 10, 20, 50, 100, 200, 500, 1000}, got)
 }
 
 func TestTemplateParse(t *testing.T) {
