@@ -79,7 +79,7 @@ Server-side rendered using htmx 4, Pico CSS 2 and ECharts 6. Loads JS/CSS from `
 - Top countries (nginx tail mode, with `--geoip-db` or behind Cloudflare with `--nginx-cloudflare`), with a world map shading every country of the period by downloads in bands of 1-9, 10-99 and so on. The map is [Natural Earth](https://www.naturalearthdata.com)'s 1:110m countries (public domain), served from `app/web/static/world.json`. With a city edition of the GeoIP database, the map also has a point for each of the period's 300 busiest cities, sized by downloads. Countries the map has no shape of their own for, such as Singapore, are named under it, unless one of their cities has a point
 - Top cities (nginx tail mode, with a city edition of the GeoIP database): downloads per city, read from the request records of the period, with how many of the period's downloads have a city. The figures are reused for a minute, or for ten minutes with a period longer than a day, when the section says when they were read
 - Top apps (nginx tail mode): downloads per podcast app, browser, library or bot, named from the User-Agent header by the OPAWG list, with each one's share; downloads whose agent the list does not know are shown as Unrecognised. Apps are counted with the minute counts from this version on, so a period reaching further back says how many of its downloads have an app
-- Peak hours heatmap (24h x 7 days)
+- Peak hours heatmap (24h x 7 days), coloured in bands of 1, 2 and 5 of each power of ten (200+, 500+, 1k+, 2k+ and so on), so the hours of a release day do not wash out the rest of the week
 
 Period switching uses HTMX without full page reloads. Dark mode is handled by Picocss.
 
