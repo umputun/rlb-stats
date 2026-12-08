@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/umputun/rlb-stats/app/feed"
 	"github.com/umputun/rlb-stats/app/geo"
 	"github.com/umputun/rlb-stats/app/store"
 )
@@ -370,11 +372,67 @@ type echartsBarOption struct {
 type echartsAxis struct {
 	Type string `json:"type"`
 	Name string `json:"name,omitempty"`
+	Min  any    `json:"min,omitempty"` // a bound in the axis's units; ECharts picks one when nil
+	Max  any    `json:"max,omitempty"`
 }
 
 type echartsBar struct {
-	Type string `json:"type"`
-	Data []any  `json:"data"` // [timestamp_ms, count] per bar, or an echartsBarItem for a partial one
+	Type     string           `json:"type"`
+	Data     []any            `json:"data"` // [timestamp_ms, count] per bar, or an echartsBarItem for a partial one
+	MarkLine *echartsMarkLine `json:"markLine,omitempty"`
+}
+
+// echartsMarkLine draws vertical dashed lines across a chart, one per data point, labelled with
+// the point's name
+type echartsMarkLine struct {
+	Symbol    []string            `json:"symbol"`
+	Silent    bool                `json:"silent"`
+	Label     echartsMarkLabel    `json:"label"`
+	Emphasis  echartsMarkEmphasis `json:"emphasis"`
+	LineStyle echartsLineStyle    `json:"lineStyle"`
+	Data      []echartsMarkPoint  `json:"data"`
+}
+
+type echartsMarkLabel struct {
+	Show      bool   `json:"show"`
+	Formatter string `json:"formatter"`
+	Position  string `json:"position"`
+}
+
+type echartsMarkEmphasis struct {
+	Label echartsMarkLabel `json:"label"`
+}
+
+type echartsLineStyle struct {
+	Type  string `json:"type"`
+	Color string `json:"color"`
+}
+
+type echartsMarkPoint struct {
+	Name  string `json:"name"`
+	XAxis any    `json:"xAxis"` // a timestamp in ms on a time axis, a label on a category axis
+}
+
+// maxLabelledReleases is the most release lines a chart labels; with more, a line shows its
+// label on hover only
+const maxLabelledReleases = 10
+
+// releaseMarkLine marks the points on a chart in grey, which shows over the bars, labelled at
+// the label position while there are few of them; nil for none
+func releaseMarkLine(points []echartsMarkPoint, position string) *echartsMarkLine {
+	if len(points) == 0 {
+		return nil
+	}
+	label := echartsMarkLabel{Show: len(points) <= maxLabelledReleases, Formatter: "{b}", Position: position}
+	hover := label
+	hover.Show = true
+	return &echartsMarkLine{
+		Symbol:    []string{"none", "none"},
+		Label:     label,
+		Emphasis:  echartsMarkEmphasis{Label: hover},
+		LineStyle: echartsLineStyle{Type: "dashed", Color: "#888"},
+		Data:      points,
+	}
 }
 
 // echartsBarItem is a bar with its own style, used to fade a bar that counts part of its period
@@ -526,16 +584,12 @@ func dayStart(y int, m time.Month, d int, loc *time.Location) time.Time {
 // store.Engine returns them, and lie in the period from..now. A bucket starting before from
 // counts only the part of it inside the period, and the bucket holding now is still in
 // progress: both are marked partial, faded in the chart and labelled in the table. A zero
-// from or now leaves that end unmarked. empty input still yields a valid option with an empty
-// series; only a marshal failure falls back to "{}".
+// from or now leaves that end unmarked. Releases, oldest first, are lines at the start of the
+// bucket each falls in, named by title or, without one, by file, one line per bucket. empty input still yields a valid
+// option with an empty series; only a marshal failure falls back to "{}".
 func buildChartData(ctx context.Context, candles []store.Candle, step time.Duration, node string,
-	from, now time.Time, loc *time.Location) (template.JS, []ChartRow) {
-	type bucket struct {
-		start  time.Time
-		volume int
-		bytes  int64
-	}
-	var buckets []bucket
+	from, now time.Time, loc *time.Location, releases []feed.Episode) (template.JS, []ChartRow) {
+	var buckets []chartBucket
 	for _, c := range candles {
 		start := bucketStart(c.StartMinute, step, loc)
 		if len(buckets) > 0 && start.Before(buckets[len(buckets)-1].start) {
@@ -547,7 +601,7 @@ func buildChartData(ctx context.Context, candles []store.Candle, step time.Durat
 			if ctx.Err() != nil {
 				break
 			}
-			buckets = append(buckets, bucket{start: start})
+			buckets = append(buckets, chartBucket{start: start, first: c.StartMinute})
 		}
 		info := c.Nodes[node]
 		buckets[len(buckets)-1].volume += info.Volume
@@ -589,10 +643,11 @@ func buildChartData(ctx context.Context, candles []store.Candle, step time.Durat
 		rows[len(buckets)-1-i] = row
 	}
 
+	marks, xAxis := releaseLines(releases, buckets, step, loc)
 	opt := echartsBarOption{
-		XAxis:   echartsAxis{Type: axisTime},
+		XAxis:   xAxis,
 		YAxis:   downloadsAxis,
-		Series:  []echartsBar{{Type: "bar", Data: data}},
+		Series:  []echartsBar{{Type: "bar", Data: data, MarkLine: releaseMarkLine(marks, "insideEndTop")}},
 		Tooltip: axisTooltip,
 		Grid:    chartGrid,
 	}
@@ -635,4 +690,48 @@ func buildHeatmapData(cells []HeatmapCell) template.JS {
 		return template.JS("{}")
 	}
 	return template.JS(b) //nolint:gosec // trusted server-generated JSON
+}
+
+// chartBucket is one bar of the download history
+type chartBucket struct {
+	start  time.Time
+	first  time.Time // the first candle in it
+	volume int
+	bytes  int64
+}
+
+// releaseLines places the releases, oldest first, on the bars: each at the start of the bucket
+// it falls in, named by title or, without one, by file, one line per bucket. It returns the
+// time axis, reaching out to a line before the first bar or after the last, as ECharts drops a
+// line outside the span of the bars.
+func releaseLines(releases []feed.Episode, buckets []chartBucket, step time.Duration, loc *time.Location) ([]echartsMarkPoint, echartsAxis) {
+	marks := make([]echartsMarkPoint, 0, len(releases))
+	xAxis := echartsAxis{Type: axisTime}
+	var minAt, maxAt int64
+	for _, r := range releases {
+		at := bucketStart(r.Published, step, loc)
+		// like a candle, a release after a bucket's first candle is never put in an earlier bucket
+		i := sort.Search(len(buckets), func(i int) bool { return buckets[i].first.After(r.Published) }) - 1
+		if i >= 0 && at.Before(buckets[i].start) {
+			at = buckets[i].start
+		}
+		ms := at.UnixMilli()
+		if len(buckets) == 0 || ms < buckets[0].start.UnixMilli() {
+			if xAxis.Min == nil || ms < minAt {
+				minAt, xAxis.Min = ms, ms
+			}
+		}
+		if len(buckets) == 0 || ms > buckets[len(buckets)-1].start.UnixMilli() {
+			if xAxis.Max == nil || ms > maxAt {
+				maxAt, xAxis.Max = ms, ms
+			}
+		}
+		name := cmp.Or(r.Title, r.File)
+		if n := len(marks); n > 0 && marks[n-1].XAxis == ms {
+			marks[n-1].Name += ", " + name // one line for the releases of one bar, as lines there would overlap
+			continue
+		}
+		marks = append(marks, echartsMarkPoint{Name: name, XAxis: ms})
+	}
+	return marks, xAxis
 }

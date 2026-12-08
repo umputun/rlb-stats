@@ -530,7 +530,7 @@ func TestBuildChartData(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			result, _ := buildChartData(context.Background(), tc.candles, tc.aggDuration, store.AllNode, time.Time{}, time.Time{}, time.UTC)
+			result, _ := buildChartData(context.Background(), tc.candles, tc.aggDuration, store.AllNode, time.Time{}, time.Time{}, time.UTC, nil)
 			tc.checks(t, string(result))
 		})
 	}
@@ -703,7 +703,7 @@ func TestBuildChartDataRows(t *testing.T) {
 	}
 
 	t.Run("hourly buckets, newest first, with time of day", func(t *testing.T) {
-		_, rows := buildChartData(context.Background(), candles, time.Hour, store.AllNode, time.Time{}, time.Time{}, time.UTC)
+		_, rows := buildChartData(context.Background(), candles, time.Hour, store.AllNode, time.Time{}, time.Time{}, time.UTC, nil)
 		assert.Equal(t, []ChartRow{
 			{Start: "2026-12-06T09:00:00Z", Label: "2026-12-06 09:00", Count: 3, HumanBytes: "512 B"},
 			{Start: "2026-12-05T21:00:00Z", Label: "2026-12-05 21:00", Count: 10, HumanBytes: "2.00 KB"},
@@ -711,7 +711,7 @@ func TestBuildChartDataRows(t *testing.T) {
 	})
 
 	t.Run("daily buckets start at midnight and show the date only", func(t *testing.T) {
-		_, rows := buildChartData(context.Background(), candles, 24*time.Hour, store.AllNode, time.Time{}, time.Time{}, time.UTC)
+		_, rows := buildChartData(context.Background(), candles, 24*time.Hour, store.AllNode, time.Time{}, time.Time{}, time.UTC, nil)
 		assert.Equal(t, []ChartRow{
 			{Start: "2026-12-06T00:00:00Z", Label: "2026-12-06", DateOnly: true, Count: 3, HumanBytes: "512 B"},
 			{Start: "2026-12-05T00:00:00Z", Label: "2026-12-05", DateOnly: true, Count: 10, HumanBytes: "2.00 KB"},
@@ -720,13 +720,13 @@ func TestBuildChartDataRows(t *testing.T) {
 
 	t.Run("weekly buckets start on Monday", func(t *testing.T) {
 		// 5 and 6 December 2026 are a Saturday and a Sunday of the week starting Monday 30 November
-		_, rows := buildChartData(context.Background(), candles, 7*24*time.Hour, store.AllNode, time.Time{}, time.Time{}, time.UTC)
+		_, rows := buildChartData(context.Background(), candles, 7*24*time.Hour, store.AllNode, time.Time{}, time.Time{}, time.UTC, nil)
 		assert.Equal(t, []ChartRow{{Start: "2026-11-30T00:00:00Z", Label: "2026-11-30", DateOnly: true, Count: 13,
 			HumanBytes: "2.50 KB"}}, rows)
 	})
 
 	t.Run("one node's rows count that node only", func(t *testing.T) {
-		_, rows := buildChartData(context.Background(), candles, time.Hour, "cdn", time.Time{}, time.Time{}, time.UTC)
+		_, rows := buildChartData(context.Background(), candles, time.Hour, "cdn", time.Time{}, time.Time{}, time.UTC, nil)
 		require.Len(t, rows, 2)
 		assert.Equal(t, 0, rows[0].Count, "the newer bucket has no cdn traffic")
 		assert.Equal(t, 6, rows[1].Count)
@@ -863,7 +863,7 @@ func TestBucketStartClockChanges(t *testing.T) {
 						require.False(t, bucketStart(ts, step, loc).After(ts), "%s step %s: %s maps to a later start", loc, step, ts)
 						candles = append(candles, store.Candle{StartMinute: ts, Nodes: map[string]store.Info{"all": {Volume: 1}}})
 					}
-					_, rows := buildChartData(context.Background(), candles, step, store.AllNode, time.Time{}, time.Time{}, loc)
+					_, rows := buildChartData(context.Background(), candles, step, store.AllNode, time.Time{}, time.Time{}, loc, nil)
 					total := 0
 					for i, r := range rows {
 						total += r.Count
@@ -929,7 +929,7 @@ func TestBuildChartDataPartial(t *testing.T) {
 			if loc == nil {
 				loc = chicago
 			}
-			js, rows := buildChartData(context.Background(), candles, tc.step, store.AllNode, tc.from, tc.now, loc)
+			js, rows := buildChartData(context.Background(), candles, tc.step, store.AllNode, tc.from, tc.now, loc, nil)
 			got := make([]bool, len(rows))
 			for i, r := range rows {
 				got[i] = r.Partial
@@ -952,7 +952,7 @@ func TestBuildChartDataPartial(t *testing.T) {
 
 	t.Run("a bucket without bytes has no bandwidth text", func(t *testing.T) {
 		candles := []store.Candle{{StartMinute: now, Nodes: map[string]store.Info{store.AllNode: {Volume: 3}}}}
-		_, rows := buildChartData(context.Background(), candles, time.Hour, store.AllNode, time.Time{}, time.Time{}, chicago)
+		_, rows := buildChartData(context.Background(), candles, time.Hour, store.AllNode, time.Time{}, time.Time{}, chicago, nil)
 		require.Len(t, rows, 1)
 		assert.Empty(t, rows[0].HumanBytes)
 	})

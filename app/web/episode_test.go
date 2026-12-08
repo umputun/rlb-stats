@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/umputun/rlb-stats/app/feed"
 	"github.com/umputun/rlb-stats/app/geo"
 	"github.com/umputun/rlb-stats/app/store"
 )
@@ -35,7 +36,7 @@ func TestComputeEpisode(t *testing.T) {
 		candle(day.Add(2*time.Hour), map[string]int{"/radio-t/media/rt_podcast931.mp3": 2}),              // 01:00 on 6 December in loc
 		candle(day.Add(72*time.Hour), map[string]int{"/rt_podcast931.mp3": 1, "/rt_podcast9310.mp3": 5}), // 23:00 on 8 December
 	}
-	ep, err := computeEpisode(candles, "rt_podcast931.mp3", loc)
+	ep, err := computeEpisode(candles, "rt_podcast931.mp3", feed.Episode{}, false, loc)
 	require.NoError(t, err)
 	assert.Equal(t, "rt_podcast931.mp3", ep.Name)
 	assert.Equal(t, 6, ep.Downloads, "every path of the file, no other file")
@@ -48,7 +49,7 @@ func TestComputeEpisode(t *testing.T) {
 	assert.Equal(t, []int{3, 2, 0, 1}, opt.Series[0].Data)
 	assert.Equal(t, []int{3, 5, 5, 6}, opt.Series[1].Data, "running total")
 
-	_, err = computeEpisode(candles, "rt_podcast1.mp3", loc)
+	_, err = computeEpisode(candles, "rt_podcast1.mp3", feed.Episode{}, false, loc)
 	assert.ErrorIs(t, err, errNoEpisode)
 }
 
@@ -79,11 +80,11 @@ func (l recordList) CountedListeners(_ context.Context, to time.Time, fn func([]
 
 func TestBuildEpisodeChartOneDay(t *testing.T) {
 	var opt echartsEpisodeOption
-	require.NoError(t, json.Unmarshal([]byte(buildEpisodeChart(map[time.Time]int{dayStart(2026, 12, 5, time.UTC): 3})), &opt))
+	require.NoError(t, json.Unmarshal([]byte(buildEpisodeChart(map[time.Time]int{dayStart(2026, 12, 5, time.UTC): 3}, time.Time{})), &opt))
 	require.NotNil(t, opt.Series[1].ShowSymbol)
 	assert.True(t, *opt.Series[1].ShowSymbol, "a one-day line shows its point")
 	require.NoError(t, json.Unmarshal([]byte(buildEpisodeChart(map[time.Time]int{
-		dayStart(2026, 12, 5, time.UTC): 3, dayStart(2026, 12, 6, time.UTC): 1})), &opt))
+		dayStart(2026, 12, 5, time.UTC): 3, dayStart(2026, 12, 6, time.UTC): 1}, time.Time{})), &opt))
 	assert.False(t, *opt.Series[1].ShowSymbol)
 }
 
@@ -94,7 +95,7 @@ func TestBuildEpisodeChartSkippedMidnight(t *testing.T) {
 	// no midnight
 	daily := map[time.Time]int{dayStart(2026, 9, 4, loc): 1, dayStart(2026, 9, 7, loc): 2}
 	done := make(chan template.JS)
-	go func() { done <- buildEpisodeChart(daily) }()
+	go func() { done <- buildEpisodeChart(daily, time.Time{}) }()
 	var js template.JS
 	select {
 	case js = <-done:

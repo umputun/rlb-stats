@@ -24,6 +24,7 @@ import (
 	"github.com/go-pkgz/rest/logger"
 	"github.com/go-pkgz/routegroup"
 
+	"github.com/umputun/rlb-stats/app/feed"
 	"github.com/umputun/rlb-stats/app/geo"
 	"github.com/umputun/rlb-stats/app/store"
 )
@@ -43,6 +44,7 @@ type Server struct {
 	GeoCredit   geo.Credit       // attribution the GeoIP database's licence asks for, shown under Top Countries
 	Sessions    SessionSource    // live stream sessions; nil leaves out the Live Stream section
 	Records     RecordSource     // request records; nil leaves the listener figures out of the episode page
+	Releases    ReleaseSource    // podcast feed episodes; nil leaves titles and release lines out
 	RecordsKeep time.Duration    // how long request records are kept, 0 for ever; sessions older are gone
 	address     string           // set only in tests
 	now         func() time.Time // set only in tests; time.Now when nil
@@ -446,7 +448,11 @@ func (s *Server) buildDashboardData(r *http.Request) (*DashboardData, error) {
 	if period == periodAll {
 		partialFrom = time.Time{}
 	}
-	chartJSON, chartRows := buildChartData(ctx, chartCandles, step, view, partialFrom, now, time.Local)
+	var releases []feed.Episode
+	if s.Releases != nil {
+		releases = s.Releases.Releases(chartFrom, now)
+	}
+	chartJSON, chartRows := buildChartData(ctx, chartCandles, step, view, partialFrom, now, time.Local, releases)
 	velocity := buildVelocityData(computeVelocity(allCandles, now, velocityEpisodes), horizon)
 	var stream StreamData
 	if s.Sessions != nil {
